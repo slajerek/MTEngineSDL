@@ -57,6 +57,8 @@ static_assert(BASISD_SUPPORT_KTX2_ZSTD == 1,
 
 #include <atomic>
 #include <cstdint>
+#include <algorithm>  // std::max / std::min in the decode-scale choice
+#include <climits>    // INT_MAX
 #include <csetjmp>    // MTLoadJpegTurbo's libjpeg error manager
 #include <map>
 #include <new>        // std::nothrow
@@ -328,6 +330,10 @@ CImageData::CImageData(CImageData *src)
 	// The preview hint describes the same pixels, so it travels with them.
 	this->previewColorHint       = src->previewColorHint;
 	this->previewColorHintSource = src->previewColorHintSource;
+	// So do the decode-scale outputs (D-1 lifecycle).
+	this->sourceWidth        = src->sourceWidth;
+	this->sourceHeight       = src->sourceHeight;
+	this->decodeScaleEighths = src->decodeScaleEighths;
 
 	switch(this->type)
 	{
@@ -3233,12 +3239,72 @@ static bool MTIsJpegSignature(const u8 *data, size_t size)
 // which would let a 64 KB file with a patched SOF ask for 16 GB.
 static const JDIMENSION kMTJpegTurboMaxDimension = 32768;
 
+// D-1 steps 1 and 2 (CImageData.h). Scales ascend 1, 2, 4, 8 eighths; out(e)
+// is libjpeg's own output size, jdiv_round_up(src * e, 8). Fit: the smallest
+// e whose output covers the box in its LIMITING dimension -- a photo fitted
+// into fitW x fitH is scaled by min(fitW/srcW, fitH/srcH), and s >= min(a, b)
+// <=> s >= a OR s >= b -- so the fitted display is never upscaled (within T).
+// Then halve while the larger side exceeds maxDimension.
+int MT_DecodeScaleEighthsFor(int srcW, int srcH, const SMTDecodeScaleRequest &req, float upscaleTolerance)
+{
+	if (!req.IsSet() || srcW <= 0 || srcH <= 0)
+		return 8;
+	const double slack = 1.0 + (upscaleTolerance > 0.0f ? (double)upscaleTolerance : 0.0);
+	auto out = [](int src, int e) -> long long { return ((long long)src * e + 7) / 8; };
+	int e = 8;
+	if (req.fitWidth > 0 && req.fitHeight > 0)
+	{
+		static const int kEighths[] = { 1, 2, 4, 8 };
+		for (int cand : kEighths)
+		{
+			if ((double)out(srcW, cand) * slack >= (double)req.fitWidth
+			    || (double)out(srcH, cand) * slack >= (double)req.fitHeight)
+			{
+				e = cand;
+				break;
+			}
+		}
+	}
+	if (req.maxDimension > 0)
+	{
+		while (e > 1 && (std::max)(out(srcW, e), out(srcH, e)) > (long long)req.maxDimension)
+			e /= 2;
+	}
+	return e;
+}
+
+// The scale libjpeg ACTUALLY applied (D-1 step 4), read from its output
+// against the SOF dims rather than trusted from the request: a lossless JPEG,
+// for one, forces 1/1 whatever scale_num says. Output == source is ALWAYS 8,
+// checked first: a 1x1 image gives 1x1 at every scale, and nothing was
+// decimated, so it must not read as decimated (a pointless upgrade job).
+// Otherwise `requested` wins a tie (a tiny image where several eighths round
+// to the same size).
+static int MTJpegActualEighths(JDIMENSION srcW, JDIMENSION srcH, JDIMENSION outW, JDIMENSION outH, int requested)
+{
+	auto matches = [&](int e) {
+		return (JDIMENSION)(((uint64_t)srcW * e + 7) / 8) == outW && (JDIMENSION)(((uint64_t)srcH * e + 7) / 8) == outH;
+	};
+	if (outW == srcW && outH == srcH)
+		return 8;
+	if (requested >= 1 && requested <= 8 && matches(requested))
+		return requested;
+	for (int e = 1; e <= 8; e++)
+		if (matches(e))
+			return e;
+	return 8;
+}
+
 // Decode the JPEG `f` is positioned at (owned by the caller, who fcloses it on
 // every path -- the longjmp below returns into THIS frame, never past the
 // caller) to tightly packed RGBA8. On a decode sets out->resultData (new u8[],
 // matching DeallocImage's delete[]), out->width and out->height; on any other
 // result touches nothing in `out`. `cmykNaive`: decode CMYK here even on Apple.
-static EMTJpegTurboResult MTLoadJpegTurbo(FILE *f, CImageData *out, bool cmykNaive)
+// `scale` (D-1): a SET request picks scale_num/8 through MT_DecodeScaleEighthsFor
+// (T = 0) and, on a decode, records out->sourceWidth/sourceHeight (the SOF
+// dims) and out->decodeScaleEighths (what libjpeg applied). An unset request
+// is today's decode exactly and leaves those fields alone (Load reset them).
+static EMTJpegTurboResult MTLoadJpegTurbo(FILE *f, CImageData *out, bool cmykNaive, const SMTDecodeScaleRequest &scale)
 {
 	// SETJMP OWNERSHIP RULES. libjpeg reports a fatal error by calling
 	// error_exit, which longjmps back to the setjmp below. A longjmp runs no
@@ -3261,6 +3327,9 @@ static EMTJpegTurboResult MTLoadJpegTurbo(FILE *f, CImageData *out, bool cmykNai
 	//     kMTJpegTurboMaxDimension, or a w*h*4 that overflows size_t refuses
 	//     (a decline -> stb's chain, with its own limits).
 	//  5. jpeg_destroy_decompress runs on every path out, success included.
+	//  6. The oversize refusal tests the SOURCE dims (image_width/height), not
+	//     the scaled output: a progressive file's coefficient buffer is sized
+	//     by the source, so a 40000-px header stays refused at any scale.
 	struct jpeg_decompress_struct cinfo;
 	struct jpeg_progress_mgr progress;
 	MTJpegDecodeErrorMgr jerr;
@@ -3321,14 +3390,24 @@ static EMTJpegTurboResult MTLoadJpegTurbo(FILE *f, CImageData *out, bool cmykNai
 				break;
 		}
 	}
+	if (ok && scale.IsSet())
+	{
+		// D-1 step 3: the choice reads the SOF dims jpeg_read_header filled in.
+		// No new local crosses the setjmp (rule 3): only cinfo's own fields.
+		cinfo.scale_num   = (unsigned int)MT_DecodeScaleEighthsFor((int)(std::min<JDIMENSION>)(cinfo.image_width, INT_MAX),
+		                                                           (int)(std::min<JDIMENSION>)(cinfo.image_height, INT_MAX),
+		                                                           scale, 0.0f);
+		cinfo.scale_denom = 8;
+	}
 	if (ok)
 	{
 		jpeg_calc_output_dimensions(&cinfo);
 		const JDIMENSION w = cinfo.output_width, h = cinfo.output_height;
 		const uint64_t bytes = (uint64_t)w * (uint64_t)h * 4u;
-		if (w == 0 || h == 0)
+		if (w == 0 || h == 0 || cinfo.image_width == 0 || cinfo.image_height == 0)
 			ok = false;
-		else if (w > kMTJpegTurboMaxDimension || h > kMTJpegTurboMaxDimension || bytes > (uint64_t)SIZE_MAX)
+		else if (cinfo.image_width > kMTJpegTurboMaxDimension || cinfo.image_height > kMTJpegTurboMaxDimension
+		         || bytes > (uint64_t)SIZE_MAX)
 		{
 			gMTJpegTurboRefusedOversize.fetch_add(1, std::memory_order_relaxed);
 			ok = false;
@@ -3401,6 +3480,14 @@ static EMTJpegTurboResult MTLoadJpegTurbo(FILE *f, CImageData *out, bool cmykNai
 	out->width      = (int)cinfo.output_width;
 	out->height     = (int)cinfo.output_height;
 	out->resultData = pixels;
+	if (scale.IsSet())
+	{
+		out->sourceWidth        = (int)cinfo.image_width;
+		out->sourceHeight       = (int)cinfo.image_height;
+		out->decodeScaleEighths = MTJpegActualEighths(cinfo.image_width, cinfo.image_height,
+		                                              cinfo.output_width, cinfo.output_height,
+		                                              (int)cinfo.scale_num);
+	}
 	jpeg_destroy_decompress(&cinfo);
 	gMTJpegTurboDecodes.fetch_add(1, std::memory_order_relaxed);
 	return cmyk ? kMTJpegTurboDecodedCmyk : kMTJpegTurboDecoded;
@@ -3440,7 +3527,8 @@ static bool MTJpegTailLacksEoi(const char *fileName)
 // every path, after MTLoadJpegTurbo has returned (its setjmp handler returns
 // into its own frame, so no path skips the fclose). Only files that start
 // FF D8 FF reach libjpeg; anything else costs three bytes.
-static EMTJpegTurboResult MTLoadJpegTurboFile(const char *fileName, CImageData *out, bool cmykNaive)
+static EMTJpegTurboResult MTLoadJpegTurboFile(const char *fileName, CImageData *out, bool cmykNaive,
+                                              const SMTDecodeScaleRequest &scale)
 {
 	FILE *f = SYS_FopenUtf8(fileName, "rb");
 	if (f == NULL)
@@ -3452,7 +3540,7 @@ static EMTJpegTurboResult MTLoadJpegTurboFile(const char *fileName, CImageData *
 		return kMTJpegTurboDeclined;
 	}
 	const bool naive = cmykNaive || gMTJpegTurboForceCmyk.load(std::memory_order_relaxed);
-	const EMTJpegTurboResult r = MTLoadJpegTurbo(f, out, naive);
+	const EMTJpegTurboResult r = MTLoadJpegTurbo(f, out, naive, scale);
 	fclose(f);
 	return r;
 }
@@ -3472,6 +3560,7 @@ const char *CImageData::GetLoadError()
 // Returns true and fills resultData/width/height on success.
 bool CImageData::LoadRepairedJpeg(const char *fileName)
 {
+	ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
 	FILE *f = fopen(fileName, "rb");
 	if (f == NULL) return false;
 
@@ -3502,7 +3591,8 @@ bool CImageData::LoadRepairedJpeg(const char *fileName)
 	buf[end++] = 0xFF;
 	buf[end++] = 0xD9;
 
-	this->resultData = stbi_load_from_memory(buf, (int)end, &this->width, &this->height, NULL, 4);
+	int sourceComponents = 0;
+	this->resultData = stbi_load_from_memory(buf, (int)end, &this->width, &this->height, &sourceComponents, 4);
 	free(buf);
 	return this->resultData != NULL;
 }
@@ -3517,6 +3607,7 @@ bool CImageData::LoadRepairedJpeg(const char *fileName)
 // decoder ran -- except that the ICC profile now arrives in the same pass.
 bool CImageData::LoadPNG(const char *fileName)
 {
+	ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
 	FILE *fp = SYS_FopenUtf8(fileName, "rb");
 	if (fp == NULL)
 		return false;
@@ -3647,6 +3738,12 @@ bool CImageData::LoadPNG(const char *fileName)
 
 bool CImageData::Load(const char *fileName, bool dealloc)
 {
+	// No request: byte-for-byte today's decode, fields included.
+	return Load(fileName, dealloc, SMTDecodeScaleRequest());
+}
+
+bool CImageData::Load(const char *fileName, bool dealloc, const SMTDecodeScaleRequest &scale)
+{
 	LOGR("CImageData::Load: %s", fileName);
 
 	// Drop any profile from a previous load BEFORE the extension dispatch
@@ -3662,6 +3759,9 @@ bool CImageData::Load(const char *fileName, bool dealloc)
 	previewColorHint       = EExifColorSpaceHint::Unknown;
 	previewColorHintSource = EExifColorHintSource::None;
 	decodeWasRepaired      = false;
+	// The decode-scale outputs describe the pixels about to be loaded: 0/0/8
+	// unless the turbo path below scales them (D-1 lifecycle).
+	ResetDecodeScaleOutputs();
 
 	// Free the PREVIOUS pixel buffer BEFORE the extension dispatch: the
 	// specialized loaders below assign fresh buffers without freeing the old
@@ -3684,12 +3784,23 @@ bool CImageData::Load(const char *fileName, bool dealloc)
 		return this->LoadHEIF(fileName);
 	if (strcasecmp(ext, ".avif") == 0)
 		return this->LoadAVIF(fileName);
+	if (strcasecmp(ext, ".jxl") == 0)
+		return this->LoadJXL(fileName);
+	if (IsRawExtension(ext))
+		return this->LoadRAWPreview(fileName);
+
+	// SPECIAL/OS FORMATS (bundled JPEG XL; OpenEXR, JPEG 2000, PSD, ICO, DDS,
+	// Radiance HDR, JPEG XR... through ImageIO/WIC where available). A normal decode, so
+	// it returns before the chain below and never touches decodeWasRepaired:
+	// reaching ImageIO as the last resort would mark every healthy .jxl as
+	// damaged. ImageIO keeps the file's ICC profile (LoadWithImageIO_Apple).
+	// A refusal falls through, because stb reads some of these too (PSD, HDR,
+	// PGM/PPM) and a file the OS rejects may still be one it can show.
+	if (IsPlatformImageExtension(ext))
 	{
-		static const char *rawExts[] = {
-			".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".rw2", ".orf", ".pef", nullptr
-		};
-		for (int i = 0; rawExts[i]; i++)
-			if (strcasecmp(ext, rawExts[i]) == 0) return this->LoadRAWPreview(fileName);
+		if (this->LoadWithPlatformDecoder(fileName))
+			return true;
+		LOGD("CImageData::Load: the platform decoder refused '%s'; trying stb_image", fileName);
 	}
 
 	// PNG goes to libpng, not stb_image: same pixels, measurably faster with
@@ -3717,7 +3828,11 @@ bool CImageData::Load(const char *fileName, bool dealloc)
 	// other platforms turbo's naive conversion. stb refuses 4 components and the
 	// missing-EOI repair is stb's, so neither runs for them, and a healthy CMYK
 	// file is no longer flagged decodeWasRepaired.
-	const EMTJpegTurboResult turbo = MTLoadJpegTurboFile(fileName, this, false);
+	//
+	// The decode-scale request reaches ONLY this call: every other decoder
+	// below -- including the CMYK fallback, which runs only on Apple after
+	// ImageIO refused -- decodes at full size and leaves the fields at 0/0/8.
+	const EMTJpegTurboResult turbo = MTLoadJpegTurboFile(fileName, this, false, scale);
 	const bool cmykRoute = (turbo == kMTJpegTurboDecodedCmyk || turbo == kMTJpegTurboCmykForPlatform);
 	if (turbo == kMTJpegTurboCmykForPlatform)
 	{
@@ -3740,10 +3855,16 @@ bool CImageData::Load(const char *fileName, bool dealloc)
 				decodeWasRepaired = true;
 		}
 		else
-			(void)MTLoadJpegTurboFile(fileName, this, true);
+			(void)MTLoadJpegTurboFile(fileName, this, true, SMTDecodeScaleRequest());
 	}
 	else if (turbo == kMTJpegTurboDeclined)
-		this->resultData = stbi_load(fileName, &this->width, &this->height, NULL, 4);
+	{
+		// stb_image's PNM loader unconditionally writes through `comp` even
+		// though the public API documents it as optional. Keep real storage here
+		// rather than passing NULL, which crashes on otherwise valid P5/P6 files.
+		int sourceComponents = 0;
+		this->resultData = stbi_load(fileName, &this->width, &this->height, &sourceComponents, 4);
+	}
 	if (this->resultData == NULL && !cmykRoute)
 	{
 		// SALVAGE PASS. stb_image is strict about the trailing EOI marker: it
@@ -4293,6 +4414,7 @@ bool CImageData::Load(const char *fileName, bool dealloc)
 // =====================================================================
 bool CImageData::LoadKTX2(const char *fileName)
 {
+	ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
 	LOGR("CImageData::LoadKTX2: %s", fileName);
 	DeallocImage();
 
@@ -4545,6 +4667,7 @@ void CImageData::RawSave(const char *fileName)
 
 void CImageData::RawLoad(const char *fileName)
 {
+	ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
 	FILE *fp = SYS_FopenUtf8(fileName, "rb");
 	if (!fp)
 	{
@@ -4566,6 +4689,7 @@ void CImageData::RawLoad(const char *fileName)
 
 void CImageData::LoadFromByteBufferUncompressed(CByteBuffer *byteBuffer)
 {
+	ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
 	DeallocImage();
 	u8 m = byteBuffer->GetByte();
 	if (m != 'G')
@@ -4944,6 +5068,10 @@ void CImageData::CopyDataFrom(CImageData *src)
 	// hint must erase this one's.
 	this->previewColorHint       = src->previewColorHint;
 	this->previewColorHintSource = src->previewColorHintSource;
+	// The decode-scale outputs, likewise (an unscaled source's 0/0/8 clears them).
+	this->sourceWidth        = src->sourceWidth;
+	this->sourceHeight       = src->sourceHeight;
+	this->decodeScaleEighths = src->decodeScaleEighths;
 }
 
 void CImageData::DrawImage(CImageData *drawImage, int x, int y, int width, int height, float alpha)

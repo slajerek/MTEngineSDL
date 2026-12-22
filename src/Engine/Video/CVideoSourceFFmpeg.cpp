@@ -256,8 +256,18 @@ bool CVideoSourceFFmpeg::Open(const char *filePath)
 
 	// WMV family (2026-07-18 WMV spec): wmv1/wmv2/wmv3/vc1 route to the
 	// Windows-native MF decoder below when available; otherwise to FFmpeg
-	// software decode (full builds only) or the edition refusal (commercial
-	// builds, MT_COMMERCIAL_BUILD gate at the generic decoder path).
+	// software decode (full builds only) or the edition refusal (every other
+	// build).
+	//
+	// EVERY "no software fallback" GATE IN THIS FILE KEYS ON MT_PRIVATE_BUILD,
+	// NOT MT_COMMERCIAL_BUILD (2026-10-16). The withheld decoders are linked
+	// only into a `full`-mode FFmpeg, which mtcaps resolves for a private
+	// build alone; the public/free tier links a `commercial`-mode FFmpeg
+	// WITHOUT defining MT_COMMERCIAL_BUILD (and MT_COMMERCIAL_BUILD=1 now
+	// forces FFmpeg off entirely, so these gates were dead in the one build
+	// they named). Keyed on the tier, the free tier took the software path
+	// to decoders it did not have and failed with a bare "no decoder" instead
+	// of the edition message.
 	const bool isWMVFamily = (vp->codec_id == AV_CODEC_ID_WMV1 ||
 							  vp->codec_id == AV_CODEC_ID_WMV2 ||
 							  vp->codec_id == AV_CODEC_ID_WMV3 ||
@@ -322,7 +332,7 @@ bool CVideoSourceFFmpeg::Open(const char *filePath)
 	if (vp->codec_id == AV_CODEC_ID_HEVC && nativeDecoder)
 		nativeDecoder->SetAbortPredicate(abortPredicate);
 
-#ifdef MT_COMMERCIAL_BUILD
+#if !defined(MT_PRIVATE_BUILD)
 	// Commercial builds keep the hard refusal when no native HEVC decoder
 	// resolved (unchanged behavior, platform-specific message -- Windows
 	// carries the "HEVC Video Extensions" install hint). Full builds instead
@@ -400,7 +410,7 @@ bool CVideoSourceFFmpeg::Open(const char *filePath)
 		if (!nativeDecoder->Init(initExtradata, initExtradataSize, vp->width, vp->height,
 								 (int)vp->color_trc))
 		{
-#ifndef MT_COMMERCIAL_BUILD
+#if defined(MT_PRIVATE_BUILD)
 			if (nativeDecoder == ownedNativeDecoder.get())
 			{
 				// Full builds, AUTO-INSTALLED decoder failed Init ("absent or
@@ -451,7 +461,7 @@ bool CVideoSourceFFmpeg::Open(const char *filePath)
 
 	if (!videoUsesNativeDecoder)
 	{
-#ifdef MT_COMMERCIAL_BUILD
+#if !defined(MT_PRIVATE_BUILD)
 		// Guard #4 (2026-07-18 WMV spec): a commercial/store build never
 		// software-decodes the patent-encumbered WMV/VC-1 family -- not even
 		// if a full FFmpeg were accidentally linked (this refusal is compiled
@@ -691,7 +701,7 @@ bool CVideoSourceFFmpeg::OpenAudioDecoder()
 	const bool isWMAFamily = (ap->codec_id == AV_CODEC_ID_WMAV1 ||
 							  ap->codec_id == AV_CODEC_ID_WMAV2 ||
 							  ap->codec_id == AV_CODEC_ID_WMAPRO);
-	(void)isWMAFamily; // referenced only under MT_HAVE_NATIVE_WMA / MT_COMMERCIAL_BUILD below
+	(void)isWMAFamily; // referenced only under MT_HAVE_NATIVE_WMA / !MT_PRIVATE_BUILD below
 
 #ifdef MT_HAVE_NATIVE_WMA
 	// Native WMA path (2026-07-18 WMV spec): the WMA family prefers the
@@ -728,7 +738,7 @@ bool CVideoSourceFFmpeg::OpenAudioDecoder()
 	}
 #endif
 
-#ifdef MT_COMMERCIAL_BUILD
+#if !defined(MT_PRIVATE_BUILD)
 	// Guard #4 (2026-07-18 WMV spec), audio half: a commercial build never
 	// software-decodes the WMA family. Non-fatal by the same contract as any
 	// missing audio decoder -- playback continues video-only.
@@ -780,7 +790,7 @@ bool CVideoSourceFFmpeg::OpenAudioDecoder()
 	}
 #endif
 
-#ifdef MT_COMMERCIAL_BUILD
+#if !defined(MT_PRIVATE_BUILD)
 	// Guard #4 extension, audio half (2026-07-19 codec-superset spec): a
 	// commercial build never software-decodes AAC or E-AC-3 -- not even if a
 	// full FFmpeg were accidentally linked. Deliberately placed AFTER the

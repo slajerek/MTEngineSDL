@@ -530,6 +530,7 @@
 		41D5E2A9239D891200143F1C /* VID_Main.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D5E250239D891200143F1C /* VID_Main.h */; };
 		41D5E2AA239D891200143F1C /* VID_Main.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41D5E251239D891200143F1C /* VID_Main.cpp */; };
 		41D5E2AB239D891200143F1C /* SYS_Startup.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41D5E252239D891200143F1C /* SYS_Startup.cpp */; };
+		A12C02026120200000000001 /* MT_SettingsMigration.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A12C02026120200000000002 /* MT_SettingsMigration.cpp */; };
 		41D5E2AC239D891200143F1C /* CSlrAnimation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41D5E253239D891200143F1C /* CSlrAnimation.cpp */; };
 		41D5E2AD239D891200143F1C /* CDataAdapter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41D5E254239D891200143F1C /* CDataAdapter.cpp */; };
 		41D5E2AE239D891200143F1C /* SYS_Defs.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D5E255239D891200143F1C /* SYS_Defs.h */; };
@@ -677,7 +678,9 @@
 		41E1CFDC2DDF8434006B32FB /* imgui_stdlib.h in Headers */ = {isa = PBXBuildFile; fileRef = 41E1CFDA2DDF8434006B32FB /* imgui_stdlib.h */; };
 		41E1CFDD2DDF8434006B32FB /* imgui_stdlib.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41E1CFDB2DDF8434006B32FB /* imgui_stdlib.cpp */; };
 		41E4CA97285343B6007509C3 /* CRenderBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41E4CA93285343B6007509C3 /* CRenderBackend.cpp */; };
-		912621C39CB984A29ADF0A85 /* CTestProcessSpawner.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 22A0397D5F026DE443FF71EB /* CTestProcessSpawner.cpp */; };
+		CB815F3F43059AF244D5A401 /* CTestStoreVideoFormats.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7E03FB0D7D22DC974F816CE6 /* CTestStoreVideoFormats.cpp */; };
+		D2BE4BDDF5B74C94B063E060 /* CTestFlvLane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7868D0680BD7FCD0C679FE3A /* CTestFlvLane.cpp */; };
+		D9874D8BD728711D15A54CC3 /* CVideoSourceFlv.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9B62E6CBE47F236F88381922 /* CVideoSourceFlv.cpp */; };
 		C47723CFA79ECB1C7F11C8FB /* CMarkdownLiveEditorToolbar.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3D1834688A99A616372F1604 /* CMarkdownLiveEditorToolbar.cpp */; };
 		C1A6AB73714913585F8BD1F6 /* CMarkdownLiveEditorWord.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 721E9BD3F3B79D0464266E60 /* CMarkdownLiveEditorWord.cpp */; };
 		8DF8A7B03C31893491C349EC /* CMarkdownEditorBindings.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7D3D43D482A9A3688398E655 /* CMarkdownEditorBindings.cpp */; };
@@ -688,6 +691,7 @@
 		9A89AE552B5FA6052A9B8B98 /* CMarkdownLiveEditor.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3FC7B79525618F68DD616853 /* CMarkdownLiveEditor.cpp */; };
 		7DDA85CA5353FB62749F023D /* CMarkdownDocument.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9169E433D669A2E17AA20B22 /* CMarkdownDocument.cpp */; };
 		05A9E27AB82C3067AC34C854 /* CTestMenuBarMode.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E89FC040C492F4976E513F9E /* CTestMenuBarMode.cpp */; };
+		912621C39CB984A29ADF0A85 /* CTestProcessSpawner.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 22A0397D5F026DE443FF71EB /* CTestProcessSpawner.cpp */; };
 		FC6CE2AEBA960A7E21FDE489 /* VID_GainMapDraw.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB4D7F732186FB08243F4CA1 /* VID_GainMapDraw.cpp */; };
 		797B340C6DB65C1947DDE5DF /* MT_UltraHdr.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 36582C7C27E445A11AF2CB0C /* MT_UltraHdr.cpp */; };
 		B37B279254423FA23574B7A7 /* CGuiViewCodeEditor.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6AC240CC6EDE14A55D535861 /* CGuiViewCodeEditor.cpp */; };
@@ -1539,6 +1543,8 @@
 		41D5E250239D891200143F1C /* VID_Main.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = VID_Main.h; sourceTree = "<group>"; };
 		41D5E251239D891200143F1C /* VID_Main.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = VID_Main.cpp; sourceTree = "<group>"; };
 		41D5E252239D891200143F1C /* SYS_Startup.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = SYS_Startup.cpp; sourceTree = "<group>"; };
+		A12C02026120200000000002 /* MT_SettingsMigration.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = MT_SettingsMigration.cpp; sourceTree = "<group>"; };
+		A12C02026120200000000003 /* MT_SettingsMigration.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MT_SettingsMigration.h; sourceTree = "<group>"; };
 		41D5E253239D891200143F1C /* CSlrAnimation.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = CSlrAnimation.cpp; sourceTree = "<group>"; };
 		41D5E254239D891200143F1C /* CDataAdapter.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = CDataAdapter.cpp; sourceTree = "<group>"; };
 		41D5E255239D891200143F1C /* SYS_Defs.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SYS_Defs.h; sourceTree = "<group>"; };
@@ -1719,8 +1725,12 @@
 		41E1CFDA2DDF8434006B32FB /* imgui_stdlib.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = imgui_stdlib.h; path = imguiext/imgui_stdlib.h; sourceTree = "<group>"; };
 		41E1CFDB2DDF8434006B32FB /* imgui_stdlib.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = imgui_stdlib.cpp; path = imguiext/imgui_stdlib.cpp; sourceTree = "<group>"; };
 		41E4CA93285343B6007509C3 /* CRenderBackend.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = CRenderBackend.cpp; sourceTree = "<group>"; };
-		22A0397D5F026DE443FF71EB /* CTestProcessSpawner.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = CTestProcessSpawner.cpp; path = ../../src/Engine/Tests/CTestProcessSpawner.cpp; sourceTree = SOURCE_ROOT; };
-		8C512FC34D16819806ECBC18 /* CTestProcessSpawner.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = CTestProcessSpawner.h; path = ../../src/Engine/Tests/CTestProcessSpawner.h; sourceTree = SOURCE_ROOT; };
+		7E03FB0D7D22DC974F816CE6 /* CTestStoreVideoFormats.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = CTestStoreVideoFormats.cpp; path = ../../src/Engine/Tests/CTestStoreVideoFormats.cpp; sourceTree = SOURCE_ROOT; };
+		8089E6081909D6D93984847D /* CTestStoreVideoFormats.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = CTestStoreVideoFormats.h; path = ../../src/Engine/Tests/CTestStoreVideoFormats.h; sourceTree = SOURCE_ROOT; };
+		7868D0680BD7FCD0C679FE3A /* CTestFlvLane.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = CTestFlvLane.cpp; path = ../../src/Engine/Tests/CTestFlvLane.cpp; sourceTree = SOURCE_ROOT; };
+		EA30CB6A0B7815D20A0EA223 /* CTestFlvLane.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = CTestFlvLane.h; path = ../../src/Engine/Tests/CTestFlvLane.h; sourceTree = SOURCE_ROOT; };
+		9B62E6CBE47F236F88381922 /* CVideoSourceFlv.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = CVideoSourceFlv.cpp; path = ../../src/Engine/Video/CVideoSourceFlv.cpp; sourceTree = SOURCE_ROOT; };
+		9EBCBDBC90138F7CB8E0A398 /* CVideoSourceFlv.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = CVideoSourceFlv.h; path = ../../src/Engine/Video/CVideoSourceFlv.h; sourceTree = SOURCE_ROOT; };
 		3D1834688A99A616372F1604 /* CMarkdownLiveEditorToolbar.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = CMarkdownLiveEditorToolbar.cpp; path = ../../src/Engine/Markdown/CMarkdownLiveEditorToolbar.cpp; sourceTree = SOURCE_ROOT; };
 		721E9BD3F3B79D0464266E60 /* CMarkdownLiveEditorWord.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = CMarkdownLiveEditorWord.cpp; path = ../../src/Engine/Markdown/CMarkdownLiveEditorWord.cpp; sourceTree = SOURCE_ROOT; };
 		7D3D43D482A9A3688398E655 /* CMarkdownEditorBindings.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = CMarkdownEditorBindings.cpp; path = ../../src/Engine/Markdown/CMarkdownEditorBindings.cpp; sourceTree = SOURCE_ROOT; };
@@ -1739,6 +1749,8 @@
 		426F1012228BDABE18681BC8 /* CMarkdownDocument.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = CMarkdownDocument.h; path = ../../src/Engine/Markdown/CMarkdownDocument.h; sourceTree = SOURCE_ROOT; };
 		29A53BCCC417C22ECC9CA20E /* CTestMenuBarMode.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = CTestMenuBarMode.h; path = ../../src/Engine/Tests/CTestMenuBarMode.h; sourceTree = SOURCE_ROOT; };
 		E89FC040C492F4976E513F9E /* CTestMenuBarMode.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = CTestMenuBarMode.cpp; path = ../../src/Engine/Tests/CTestMenuBarMode.cpp; sourceTree = SOURCE_ROOT; };
+		22A0397D5F026DE443FF71EB /* CTestProcessSpawner.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = CTestProcessSpawner.cpp; path = ../../src/Engine/Tests/CTestProcessSpawner.cpp; sourceTree = SOURCE_ROOT; };
+		8C512FC34D16819806ECBC18 /* CTestProcessSpawner.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = CTestProcessSpawner.h; path = ../../src/Engine/Tests/CTestProcessSpawner.h; sourceTree = SOURCE_ROOT; };
 		AB4D7F732186FB08243F4CA1 /* VID_GainMapDraw.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = VID_GainMapDraw.cpp; path = ../../src/Engine/Core/Render/VID_GainMapDraw.cpp; sourceTree = SOURCE_ROOT; };
 		3703B6969ABF75AB01170ACF /* VID_GainMapDraw.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = VID_GainMapDraw.h; path = ../../src/Engine/Core/Render/VID_GainMapDraw.h; sourceTree = SOURCE_ROOT; };
 		304205F4775527684C3EB5DB /* CGainMapShader.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = CGainMapShader.h; path = ../../src/Engine/Core/Render/CGainMapShader.h; sourceTree = SOURCE_ROOT; };
@@ -2536,6 +2548,8 @@
 				41D5E24F239D891200143F1C /* RES_ResourceManager.cpp */,
 				41D5E2A3239D891200143F1C /* RES_ResourceManager.h */,
 				41D5E252239D891200143F1C /* SYS_Startup.cpp */,
+				A12C02026120200000000002 /* MT_SettingsMigration.cpp */,
+				A12C02026120200000000003 /* MT_SettingsMigration.h */,
 				41D5E253239D891200143F1C /* CSlrAnimation.cpp */,
 				41D5E256239D891200143F1C /* CSlrAnimation.h */,
 				41D5E254239D891200143F1C /* CDataAdapter.cpp */,
@@ -3531,8 +3545,12 @@
 				41D5E267239D891200143F1C /* VID_ImageBinding.cpp */,
 				41D5E268239D891200143F1C /* VID_ImageBinding.h */,
 				41E4CA93285343B6007509C3 /* CRenderBackend.cpp */,
-				22A0397D5F026DE443FF71EB /* CTestProcessSpawner.cpp */,
-				8C512FC34D16819806ECBC18 /* CTestProcessSpawner.h */,
+				7E03FB0D7D22DC974F816CE6 /* CTestStoreVideoFormats.cpp */,
+				8089E6081909D6D93984847D /* CTestStoreVideoFormats.h */,
+				7868D0680BD7FCD0C679FE3A /* CTestFlvLane.cpp */,
+				EA30CB6A0B7815D20A0EA223 /* CTestFlvLane.h */,
+				9B62E6CBE47F236F88381922 /* CVideoSourceFlv.cpp */,
+				9EBCBDBC90138F7CB8E0A398 /* CVideoSourceFlv.h */,
 				3D1834688A99A616372F1604 /* CMarkdownLiveEditorToolbar.cpp */,
 				721E9BD3F3B79D0464266E60 /* CMarkdownLiveEditorWord.cpp */,
 				7D3D43D482A9A3688398E655 /* CMarkdownEditorBindings.cpp */,
@@ -3551,6 +3569,8 @@
 				426F1012228BDABE18681BC8 /* CMarkdownDocument.h */,
 				29A53BCCC417C22ECC9CA20E /* CTestMenuBarMode.h */,
 				E89FC040C492F4976E513F9E /* CTestMenuBarMode.cpp */,
+				22A0397D5F026DE443FF71EB /* CTestProcessSpawner.cpp */,
+				8C512FC34D16819806ECBC18 /* CTestProcessSpawner.h */,
 				AB4D7F732186FB08243F4CA1 /* VID_GainMapDraw.cpp */,
 				3703B6969ABF75AB01170ACF /* VID_GainMapDraw.h */,
 				304205F4775527684C3EB5DB /* CGainMapShader.h */,
@@ -4752,6 +4772,7 @@
 				4154FF612397A94700EB6387 /* framing.c in Sources */,
 				4122B8EE24BF3775001CFD64 /* implot.cpp in Sources */,
 				41D5E2AB239D891200143F1C /* SYS_Startup.cpp in Sources */,
+				A12C02026120200000000001 /* MT_SettingsMigration.cpp in Sources */,
 				4154FF622397A94700EB6387 /* tremor-registry.c in Sources */,
 				4116AFBD263AB895001477AD /* CLayoutParameter.cpp in Sources */,
 				41E6AC4829253E9200D5FA21 /* CGuiViewDebugLog.cpp in Sources */,
@@ -4959,7 +4980,9 @@
 				4143A3D829DE45F9006F2318 /* implot_items.cpp in Sources */,
 				41DAE4BB23BA18C90011FEA9 /* nfd_cocoa.m in Sources */,
 				41E4CA97285343B6007509C3 /* CRenderBackend.cpp in Sources */,
-				912621C39CB984A29ADF0A85 /* CTestProcessSpawner.cpp in Sources */,
+				CB815F3F43059AF244D5A401 /* CTestStoreVideoFormats.cpp in Sources */,
+				D2BE4BDDF5B74C94B063E060 /* CTestFlvLane.cpp in Sources */,
+				D9874D8BD728711D15A54CC3 /* CVideoSourceFlv.cpp in Sources */,
 				C47723CFA79ECB1C7F11C8FB /* CMarkdownLiveEditorToolbar.cpp in Sources */,
 				C1A6AB73714913585F8BD1F6 /* CMarkdownLiveEditorWord.cpp in Sources */,
 				8DF8A7B03C31893491C349EC /* CMarkdownEditorBindings.cpp in Sources */,
@@ -4970,6 +4993,7 @@
 				9A89AE552B5FA6052A9B8B98 /* CMarkdownLiveEditor.cpp in Sources */,
 				7DDA85CA5353FB62749F023D /* CMarkdownDocument.cpp in Sources */,
 				05A9E27AB82C3067AC34C854 /* CTestMenuBarMode.cpp in Sources */,
+				912621C39CB984A29ADF0A85 /* CTestProcessSpawner.cpp in Sources */,
 				FC6CE2AEBA960A7E21FDE489 /* VID_GainMapDraw.cpp in Sources */,
 				797B340C6DB65C1947DDE5DF /* MT_UltraHdr.cpp in Sources */,
 				B37B279254423FA23574B7A7 /* CGuiViewCodeEditor.cpp in Sources */,

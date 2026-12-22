@@ -37,10 +37,13 @@ public:
 	CAudioDecoderCompressedApple() {}
 	~CAudioDecoderCompressedApple() {}
 
-	// `codec` must be MP3, MP2 or AC3. `sampleRate` and `channels` come from
-	// the container (AVI's WAVEFORMATEX); they seed the converter, and the
-	// ACTUAL negotiated output is read back and is what the accessors report.
-	bool Init(EMediaCodecId codec, u32 sampleRate, int channels);
+	// `codec` must be MP3, MP2, AC3, EAC3 or FLAC. `sampleRate` and
+	// `channels` come from the container (AVI's WAVEFORMATEX); they seed the
+	// converter, and the ACTUAL negotiated output is read back and is what
+	// the accessors report. `config` is FLAC's STREAMINFO-bearing codec
+	// private (MT_AudioFrames::ParseFlacStreamInfo); the others ignore it.
+	bool Init(EMediaCodecId codec, u32 sampleRate, int channels,
+			  const u8 *config = NULL, size_t configSize = 0);
 
 	// A whole container chunk in -- one frame or several -- interleaved s16
 	// PCM out. Returns true with an empty result while priming or when the

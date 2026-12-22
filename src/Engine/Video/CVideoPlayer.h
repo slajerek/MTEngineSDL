@@ -326,6 +326,18 @@ public:
 	// plane textures simply never enable this mode.)
 	void SetOutputRGBATexture(bool enabled) { outputRGBATexture = enabled; }
 
+	// RG-2: the magnification filter of the textures GetRGBATexture() hands
+	// out -- the RGBA FRAME textures (the EVideoPixelFormat::RGBA path) and,
+	// since 2026-10-20, the YUV converter's render target too, so an app's
+	// display-interpolation choice reaches ordinary video as well as pixel art.
+	// true = nearest, for a picture shown through a non-linear adapter.
+	// Applied when a texture is created and, on change, to the existing
+	// ones. Render thread. Only per-texture-filter backends (OpenGL) act on it
+	// -- Metal and D3D11 pick the filter per draw from the adapter's
+	// linearScaling (CRenderBackend::SetPlaneTextureNearest).
+	void SetRGBAFrameNearest(bool nearest);
+	bool IsRGBAFrameNearest() const { return rgbaFrameNearest; }
+
 	// Display-oriented RGBA8 texture handle produced by the render-to-texture
 	// path (0 until SetOutputRGBATexture(true) was called and at least one
 	// frame has gone through Update()). Rotation is already baked in -- the
@@ -333,6 +345,15 @@ public:
 	// coded GetVideoWidth() x GetVideoHeight().
 	// void*, matching the CSlrImage handle convention: GLuint is 32-bit and
 	// would silently truncate an id<MTLTexture>.
+	//
+	// RG-2: while the displayed frame is EVideoPixelFormat::RGBA (a source
+	// emitting display-ready pixels), this is instead the RGBA8 texture that
+	// frame was uploaded into -- coded dimensions, no converter, LUT, rotation
+	// or HDR pass (such a source reports rotationDegrees 0; a non-zero value is
+	// logged and forced to 0 at the first RGBA frame). The handle rotates among
+	// three textures across RENDER frames (uploads within one render frame
+	// reuse the same texture), so re-read it after every Update()
+	// rather than caching it; a YUV frame hands out the render target again.
 	void *GetRGBATexture() const;
 
 	// The RESIDENT format of the texture GetRGBATexture() returns: RGBA16F for
@@ -723,6 +744,35 @@ private:
 	EYUVShaderMode rgbaTexMode = EYUVShaderMode::YUV420_3Plane;
 	bool rgbaTexHasAlpha = false;
 
+	// RG-2: the RGBA frame path. An EVideoPixelFormat::RGBA frame is
+	// display-ready, so in RGBA output mode it is uploaded as-is into one of
+	// these RGBA8 textures and THAT texture is GetRGBATexture() -- no
+	// converter, LUT, rotation or HDR pass. Three rotate so an upload never
+	// lands in a texture an in-flight frame or this frame's ImGui draw list
+	// still samples; all are released late (DeletePlaneTextureLate). See
+	// UploadRGBAFrameToTexture().
+	static constexpr int kRgbaFrameTextures = 3;
+	void *rgbaFrameTex[kRgbaFrameTextures] = { NULL, NULL, NULL };
+	int rgbaFrameTexWidth = 0;
+	int rgbaFrameTexHeight = 0;
+	int rgbaFrameTexShown = -1;     // index GetRGBATexture() hands out, -1 = none
+	u64 rgbaFrameTexUploadFrame = 0; // VID_GetCurrentFrameNumber() of that upload
+	bool rgbaFrameShown = false;    // the displayed frame is an RGBA one
+	bool rgbaFrameNearest = false;  // SetRGBAFrameNearest()
+	// The rgbaTarget texture the filter was last applied to, and with which
+	// value. Create() hands back a new texture on a size or format change, and
+	// GL may reuse the freed NAME for it, so the key carries the size and
+	// format as well as the handle.
+	void *rgbaTargetFilterTex = nullptr;
+	int rgbaTargetFilterW = 0, rgbaTargetFilterH = 0, rgbaTargetFilterFmt = -1;
+	bool rgbaTargetFilterNearest = false;
+	void ApplyRGBATargetFilter();
+	// Which layout last drove the RGBA output -- the explicit RGBA mode in
+	// RenderFrameToRGBATexture()'s plane re-create key.
+	enum class ERgbaOutputLayout { None, YUV, RGBA };
+	ERgbaOutputLayout rgbaOutputLayout = ERgbaOutputLayout::None;
+	bool loggedLegacyRgbaSkip = false;   // UploadYUVToGPU's one-time RGBA notice
+
 	// --- Video metadata ---
 	int videoWidth = 0;
 	int videoHeight = 0;
@@ -789,9 +839,10 @@ private:
 	// blocked decode thread -> the unfreezing audio can never be demuxed.
 	// These track when consumption last advanced so Update() can fall back to
 	// wall-rate advancement past the stall threshold. Render-thread-only,
-	// mutated exclusively inside Update()'s mutex-held clock block (the
-	// fresh-epoch reset lives on the audioPos<=0.001 path, which a seek's
-	// channel Reset() funnels through).
+	// mutated under `mutex` inside Update()'s clock block (the fresh-epoch
+	// reset lives on the audioPos<=0.001 path, which a seek's channel Reset()
+	// funnels through) and in Play(), which re-arms the stall detector so the
+	// time spent paused never reads as a consumption stall.
 	double audioClockLastPos = -1.0;         // GetPlaybackPosition() at its last observed advance
 	double audioClockLastAdvanceWall = 0.0;  // wall time of that last advance
 	double audioClockFreeRunWall = -1.0;     // wall anchor while free-running; -1 = not free-running
@@ -1015,6 +1066,8 @@ private:
 	// then renders through rgbaShader into rgbaTarget (sized to display dims).
 	void RenderFrameToRGBATexture(DecodedFrame &frame);
 	void DestroyRGBATextures();
+	void UploadRGBAFrameToTexture(DecodedFrame &frame);
+	void DestroyRGBAFrameTextures();
 
 	void ConvertYUV420ToRGBA(const DecodedFrame &frame, u8 *outRGBA);
 	// Shared decimating core: converts the outW x outH grid of pixels at

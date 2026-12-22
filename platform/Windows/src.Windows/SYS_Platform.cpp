@@ -143,9 +143,10 @@ void VID_StoreMainWindowPosition()
 {
 	//LOGD("VID_StoreMainWindowPosition");
 	SDL_Window* sdlMainWindow = VID_GetMainSDLWindow();
+	if (sdlMainWindow == NULL)
+		return;
 
 	int x, y, width, height;
-	SDL_GetWindowPosition(sdlMainWindow, &x, &y);
 	SDL_GetWindowSize(sdlMainWindow, &width, &height);
 
 	bool maximized = (SDL_GetWindowFlags(sdlMainWindow) & SDL_WINDOW_MAXIMIZED);
@@ -153,6 +154,20 @@ void VID_StoreMainWindowPosition()
 
 	if (!maximized)
 	{
+		// Store the Win32 outer-frame position which the user actually sees.
+		// Keeping persistence entirely in that coordinate space avoids a
+		// cumulative offset from SDL's client/window frame conversion.
+		HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(sdlMainWindow),
+												 SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+		RECT windowRect;
+		if (hwnd == NULL || !GetWindowRect(hwnd, &windowRect))
+		{
+			LOGError("VID_StoreMainWindowPosition: GetWindowRect failed");
+			return;
+		}
+		x = windowRect.left;
+		y = windowRect.top;
+
 		gApplicationDefaultConfig->SetInt("MainWindowX", &x);
 		gApplicationDefaultConfig->SetInt("MainWindowY", &y);
 		gApplicationDefaultConfig->SetInt("MainWindowWidth", &width);
@@ -163,8 +178,51 @@ void VID_StoreMainWindowPosition()
 
 void VID_RestoreMainWindowPosition()
 {
-	// this does not work on Windows
-	return;
+	SDL_Window *sdlMainWindow = VID_GetMainSDLWindow();
+	if (sdlMainWindow == NULL)
+		return;
+
+	// The startup position is first applied while the window is hidden. Restore
+	// the saved outer-frame coordinates once the shown window has its final
+	// non-client frame; do not pass them through SDL's client-area conversion
+	// a second time.
+	int x, y, width, height;
+	bool maximized;
+	VID_GetStartupMainWindowPosition(&x, &y, &width, &height, &maximized);
+
+	HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(sdlMainWindow),
+											 SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+	if (hwnd == NULL)
+	{
+		LOGError("VID_RestoreMainWindowPosition: SDL gave no HWND");
+		return;
+	}
+
+	if (maximized)
+	{
+		// SDL_SetWindowPosition deliberately ignores maximized windows. Update
+		// the normal (restored) rectangle without changing the maximized state.
+		WINDOWPLACEMENT placement = {};
+		placement.length = sizeof(placement);
+		if (!GetWindowPlacement(hwnd, &placement))
+		{
+			LOGError("VID_RestoreMainWindowPosition: GetWindowPlacement failed");
+			return;
+		}
+		LONG normalWidth = placement.rcNormalPosition.right - placement.rcNormalPosition.left;
+		LONG normalHeight = placement.rcNormalPosition.bottom - placement.rcNormalPosition.top;
+		placement.rcNormalPosition.left = x;
+		placement.rcNormalPosition.top = y;
+		placement.rcNormalPosition.right = x + normalWidth;
+		placement.rcNormalPosition.bottom = y + normalHeight;
+		if (!SetWindowPlacement(hwnd, &placement))
+			LOGError("VID_RestoreMainWindowPosition: SetWindowPlacement failed");
+	}
+	else if (!SetWindowPos(hwnd, NULL, x, y, 0, 0,
+						   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+	{
+		LOGError("VID_RestoreMainWindowPosition: SetWindowPos(%d, %d) failed", x, y);
+	}
 }
 
 void VID_GetStartupMainWindowPosition(int* x, int* y, int* width, int* height, bool *maximized)

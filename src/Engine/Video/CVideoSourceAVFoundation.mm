@@ -29,10 +29,26 @@ struct CVideoSourceAVFoundation::SImpl
 // Extension probe
 //
 // The set AVFoundation demuxes, deliberately NOT the set the apps accept.
-// One app also accepts .mkv/.avi/.mts/.m2ts/.ts/.mpg/.mpeg/.wmv/.asf and
-// AVFoundation opens none of them -- those route elsewhere. Answering "yes"
-// here for a container AVFoundation cannot read would turn a routable file
-// into a hard failure.
+// .mkv/.avi/.wmv/.asf/.flv are absent because AVFoundation opens none of them
+// -- those route to the engine's own lanes, or to FFmpeg where it exists.
+// Answering "yes" here for a container AVFoundation cannot read would only
+// cost a failed open: the player treats this tier's refusal as a fall-through
+// (CVideoPlayer::CreateAndOpenSource), never as a verdict.
+//
+// MPEG-TS, MPEG-PS AND DV ARE IN, measured 2026-10-17 on macOS 15.6 (M2 Max)
+// through the very path this class uses, AVAssetReader: every frame decoded
+// for H.264+AC-3 and H.264+E-AC-3 in .mts, MPEG-2+AC-3 in .vob, MPEG-2+MP2 in
+// .ts, MPEG-1+MP2 and MPEG-2 in .mpg, and DV in .dv; on 115 real AVCHD
+// camcorder files and a 38-minute MPEG-1 .mpg, a timeRange seek landed on
+// the requested frame in under 150 ms and the duration matched ffprobe to
+// 20 ms. The old comment here said AVFoundation opened none of these, which
+// stopped being true on some macOS release nobody re-measured. Decoding is
+// Apple's (VideoToolbox's MPEG-1/2 and DV decoders, AudioToolbox's AC-3),
+// so the licence question stays Apple's too.
+//
+// NOT EVERYTHING IN A .ts PLAYS: AVFoundation exposes no video track for
+// HEVC in MPEG-TS (measured). Open() then refuses with "no video track",
+// and the player falls through to the remaining tiers.
 // ============================================================================
 bool CVideoSourceAVFoundation::CanProbablyOpen(const char *filePathIn)
 {
@@ -49,7 +65,14 @@ bool CVideoSourceAVFoundation::CanProbablyOpen(const char *filePathIn)
 		c = (char)tolower((unsigned char)c);
 
 	return ext == ".mp4" || ext == ".m4v" || ext == ".mov" || ext == ".qt" ||
-		   ext == ".3gp" || ext == ".3g2" || ext == ".m4a";
+		   ext == ".3gp" || ext == ".3g2" || ext == ".m4a" ||
+		   // MPEG transport stream: AVCHD/camcorder (.mts/.m2ts/.m2t), broadcast (.ts)
+		   ext == ".mts" || ext == ".m2ts" || ext == ".m2t" || ext == ".ts" ||
+		   // MPEG program stream and elementary streams: .vob is DVD, .mod/.tod
+		   // are JVC/Panasonic camcorder names for the same container
+		   ext == ".mpg" || ext == ".mpeg" || ext == ".mpe" || ext == ".m1v" ||
+		   ext == ".m2v" || ext == ".vob" || ext == ".mod" || ext == ".tod" ||
+		   ext == ".dv";
 }
 
 CVideoSourceAVFoundation::CVideoSourceAVFoundation()
@@ -80,6 +103,12 @@ static std::string CodecNameFromFourCC(FourCharCode c)
 		case kCMVideoCodecType_HEVC:             return "hevc";
 		case kCMVideoCodecType_MPEG4Video:       return "mpeg4";
 		case kCMVideoCodecType_MPEG2Video:       return "mpeg2video";
+		case kCMVideoCodecType_MPEG1Video:       return "mpeg1video";
+		case kCMVideoCodecType_DVCNTSC:
+		case kCMVideoCodecType_DVCPAL:
+		case kCMVideoCodecType_DVCProPAL:
+		case kCMVideoCodecType_DVCPro50NTSC:
+		case kCMVideoCodecType_DVCPro50PAL:      return "dvvideo";
 		case kCMVideoCodecType_JPEG:             return "mjpeg";
 		case kCMVideoCodecType_AppleProRes422:
 		case kCMVideoCodecType_AppleProRes422HQ:
@@ -107,6 +136,9 @@ static std::string AudioCodecNameFromFourCC(FourCharCode c)
 		case kAudioFormatLinearPCM:       return "pcm";
 		case kAudioFormatAppleLossless:   return "alac";
 		case kAudioFormatAC3:             return "ac3";
+		case kAudioFormatEnhancedAC3:     return "eac3";
+		case kAudioFormatMPEGLayer2:      return "mp2";
+		case kAudioFormatMPEGLayer1:      return "mp1";
 		default: break;
 	}
 	char s[5] = { (char)((c >> 24) & 0xFF), (char)((c >> 16) & 0xFF),

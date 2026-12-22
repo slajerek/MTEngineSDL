@@ -119,6 +119,45 @@ VID_TapDragAction VID_TapDragOnFinger(VID_TapDragState *st, VID_TapDragPhase pha
 // would otherwise re-enter the renderer (see the guard in VID_Render()).
 bool VID_IsRenderingFrame();
 
+// ---------------------------------------------------------------------------
+// Modal-loop frames
+//
+// While the OS runs a nested modal loop on the render thread -- a native menu
+// being tracked (macOS NSMenu, Win32 menu bar), a Win32 window move/size --
+// VID_RenderLoop() does not get control back, so without help nothing renders:
+// video stops, the cache overlay freezes. VID_RenderModalFrame() renders ONE
+// restricted frame from inside such a loop. Its tick sources:
+//   - SDL_EVENT_WINDOW_EXPOSED with data1 == 1, which SDL 3 sends from its own
+//     modal-loop timer on Windows (menus, move/size) and during a Cocoa live
+//     resize -- handled in SDL_filterEventCallback;
+//   - on macOS, a timer in NSEventTrackingRunLoopMode while an NSMenu tracks
+//     (CMTNativeMenuBarMacOS.mm).
+// A modal frame is VID_Render() and nothing else: no event pump, no
+// GUI_PostRenderEndFrame() (UI tasks, MT_PostRenderEndFrame -- an app may
+// mutate the native menu there, which must not happen while it is tracked),
+// and GUI_Render() skips auto-layout, the ImGui menu bar frame and layout
+// persistence. MT_Render() runs; an app checks VID_IsModalFrame() to skip work
+// that must only happen in an ordinary frame. Render thread only.
+// ---------------------------------------------------------------------------
+enum class EVIDModalFrameRefusal
+{
+	None = 0,               // the frame may render
+	NotRenderThread,
+	LoopNotRunning,         // before VID_RenderLoop() starts, or after it ends
+	Quitting,
+	FullScreenTransition,   // VID_isChangingFullScreenState
+	FrameInProgress,        // the guard in VID_Render(): never nest a frame
+};
+// Pure: the decision VID_RenderModalFrame() takes, in priority order.
+EVIDModalFrameRefusal VID_ModalFrameRefusalFor(bool isRenderThread, bool loopRunning, bool quitting,
+											   bool fullScreenTransition, bool frameInProgress);
+// Renders one modal frame; false when refused (see above). Never blocks.
+bool VID_RenderModalFrame();
+// True only while a frame started by VID_RenderModalFrame() is rendering.
+bool VID_IsModalFrame();
+// Modal frames rendered since startup (diagnostics and tests).
+u64  VID_GetModalFrameCount();
+
 unsigned long VID_GetTickCount();
 extern u64 gCurrentFrameTime;
 extern bool gViewportsEnableInitAtStartup;

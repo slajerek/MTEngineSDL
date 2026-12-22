@@ -148,8 +148,9 @@ bool CAudioConverterApple::DecodePacket(const u8 *data, int size, std::vector<s1
 	state.size = (UInt32)size;
 
 	// Sized generously: an AAC frame is 1024 samples/channel (2048 with SBR),
-	// an MP3 frame 1152, an AC-3 frame 1536 -- all well under this ceiling.
-	const UInt32 maxFrames = 4096;
+	// an MP3 frame 1152, an AC-3 frame 1536 -- all well under the default
+	// 4096. FLAC raises it to the stream's own maximum block size.
+	const UInt32 maxFrames = maxFramesPerPacket;
 	const int chansForBuffer = outputChannels > 0 ? outputChannels : 2;
 	std::vector<s16> buffer((size_t)maxFrames * (size_t)chansForBuffer);
 

@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+- Fixed the main window creeping upward on Windows after every restart. Its
+  outer Win32 frame position is now stored and restored directly, including
+  its normal placement while maximized.
+- Versioned settings. An app that returns a release identity from
+  `MT_GetSettingsReleaseIdentity()` (`vMAJOR.MINOR.PATCH-stable|unstable`)
+  gets its own settings directory per release, seeded on first use from the
+  newest complete compatible predecessor through `MT_MigrateSettings()` and
+  `MT_CopySettingsTree()`. No identity keeps the legacy single directory;
+  `MT_SETTINGS_DIR` stays an exact override. See `docs/versioned-settings.md`.
+- Video: resuming after a pause no longer races ahead. The audio channel now
+  stops consuming while paused, and the A/V clock is no longer counted twice
+  on resume.
+- JPEG: an optional DCT decode-scale request on the libjpeg-turbo path
+  (`SMTDecodeScaleRequest`), with the source size and the applied scale
+  recorded; `CSlrImage` carries the source size of a decimated decode and
+  `CGuiViewMovingPaneImage` measures in it. Unscaled images behave as before.
+- Dear ImGui draws a base letter followed by a combining mark as one
+  precomposed glyph when the font has it, so NFD file names from macOS no
+  longer put accents over the next letter (local patch
+  `text-compose-combining-marks`; `InputText` is not covered).
+- Theme: hovered controls get their own surface step, so checkboxes, combos
+  and buttons no longer vanish under the mouse inside popups and modals.
+- Fullscreen insets tile the reduced area exactly instead of letterboxing
+  inside it; hosts that set no insets are unchanged.
+- The Markdown editor UI tests compile only when the ImGui test engine is
+  enabled.
+- macOS app driver: a signed-archive action.
+- minizip uses zlib's `z_crc_t` for its CRC table pointer.
+
 ## Version numbers
 
 **Odd minor versions are development; even minor versions are stable.**
@@ -35,80 +66,212 @@ however it likes.
 
 ## 3.21.22 — development
 
-**A live Markdown editor (M0 and M2 of the Agenda Scene programme).**
-`src/Engine/Markdown/` is new. `CMarkdownDocument` is a Markdown source string
-plus the block, span and text-run structure md4c finds in it, every element
-mapped back to a BYTE RANGE of the source. `CMarkdownLiveEditor` is a Dear
-ImGui widget that draws that source RENDERED -- headings, emphasis, numbers,
-drawn bullets and task boxes, tables as an aligned grid, quotes, code,
-pictures -- except the unit the caret is in (a paragraph, a heading, one list
-item's line, a table cell), which shows its source with block markers dimmed
-and inline markers only for the span the caret touches. The source is the
-single truth: an edit is a byte replacement, so untouched formatting survives
-by construction and there is no serializer to get wrong.
-`CGuiViewMarkdownEditor` (GUI/Controls) is the window over it.
+**`CCmsLittleCMS` transforms add `cmsFLAGS_HIGHRESPRECALC` (2026-10-21).**
+Measured on Windows: a reader converting a committed HDR base's embedded
+sRGB-curve ICC profile to linear ProPhoto showed a near-black log2 error
+(worst 0.0533 at code 12, oscillating with code -- the signature of internal
+LUT-node interpolation error, not a systematic curve mismatch) that halved to
+0.0230 with this flag (more memory, better accuracy, at transform-CREATION
+time only -- `CColorManager` already caches transforms, so this is a one-time
+cost per distinct profile pair, not a per-pixel one). The remainder is lcms2's
+own measured precision ceiling at this bit depth near black, present
+regardless of this flag; `CTestRenderedEditHdr`'s budget was widened to
+account for it (same investigation) since it was only
+ever measured against macOS's ColorSync, which this app's `CmsCreatePlatform
+Engine()` always uses there regardless of the colour-engine setting -- Linux
+shares lcms2's precision characteristics with Windows and was never checked
+against this budget either.
 
-What it does: caret and selection by mouse and keyboard; typing, deletion,
-clipboard; list continuation; task boxes that toggle on click; links that
-open on Ctrl/Cmd+click; images through a host resolver; table commands (rows,
-columns, alignment) on a right-click menu and keys; a find bar; undo through
-Tools/Undo (`CUndoManager`, shareable with the host, `CUndoManager::PeekUndo()`
-added for grouping); remappable commands as `CSlrKeyboardShortcut` objects
-(`CMarkdownEditorBindings`, own zone, registered with `guiMain`); IME data at
-the caret, which is also what makes SDL3 deliver text to it; translatable
-labels through `SetTranslateFunction()`.
+**`CVideoDecoderHEVCMF::DecodePacket()` fails fast once its pipeline cannot
+produce a sample, instead of re-paying the same ~20s wait on every later call
+(2026-10-21).** Measured on a Windows ARM64 VM with no working hardware/MF
+decode for the test clip's codec: neither of the two internal waits (accepting
+a packet, producing output) latched anything on a plain timeout, so a pipeline
+that could never work failed one `DecodePacket()` call after ~20s but was
+retried identically by the caller's next call -- `CVideoSourceFlv::
+ReadVideoFrame()` in a 400-iteration decode loop turned "this cannot work"
+into an hours-long hang instead of one fast failure (`CTestFlvLane`, stuck at
+step 1 for the length of the suite's timeout). Both timeout paths now set the
+existing `sourceError` flag (already checked by both waits for an async
+pipeline error) the same way, and `DecodePacket()` now checks it at entry, so
+every call after the first fails immediately. A genuine seek/`Flush()` still
+recovers normally (`BuildPipeline()` makes a fresh `SPipeline` with
+`sourceError` reset).
 
-md4c reports no source offsets (mity/md4c#91), so the ranges are derived:
-content runs are pointers into the input buffer, and blocks and spans are
-widened from them by rules `docs/markdown-editor.md` lists. Edits reparse
-INCREMENTALLY (the touched top-level blocks and their neighbours) when that
-is provably equal to a full parse; a randomized test compares 3000 edits with
-full parses field by field. Typing in a 57 KB document: 0.13 ms per keystroke
-instead of 8.2 ms.
+**`CRenderBackend::QueueSamplerForImage()` / `QueueDefaultSampler()` take the
+draw list (2026-10-20).** New optional `ImDrawList *drawList` (NULL = the
+current window's list, the old behaviour; every existing caller is unchanged).
+They always queued on `ImGui::GetWindowDrawList()`, so an image drawn into a
+different list -- e.g. a grid or filmstrip drawn on the foreground list --
+never got its point sampler and magnified linear on every backend.
 
-**Word-like editing and a formatting toolbar.** `SetEditMode()` picks how
-Markdown shows while editing: `Rendered` (the default) never draws syntax --
-the caret stands on the text you see, typed text is literal (specials are
-escaped), `- ` / `1. ` / `# ` / `> ` autoformat, deletion and Enter keep
-the syntax whole, Bold and Italic with no selection apply to the next text --
-`RevealNearCaret` is the behaviour above, `Source` shows everything. A
-toolbar above the text (`SetToolbarVisible()`) has paragraph style, inline
-styles, link (a dialog), lists, indent, quote, table, undo/redo and find;
-icons are drawn shapes. Empty paragraphs (blank lines beyond a block
-separator) are drawn, are caret positions, and Enter, Backspace and Delete
-treat them as a word processor does; an empty list item is a caret position
-too. Found on the way and fixed: a fenced code block starting with empty
-lines lost its opening fence from its range. Page Up / Page Down move the caret a
-visible page. The caret's blink restarts, visible, on every move and edit
-(it used to blink on a fixed clock and could hide while typing); it can be
-steady and coloured. List numbers are left-aligned at one column: right-
-aligned, a proportional "1." stood to the right of "2.". A word processor's
-keys: by word (Ctrl+arrows, Alt on a Mac) and paragraph, Ctrl+Shift+Home /
-End, word deletion, Shift+Backspace, Ctrl/Shift+Insert, Shift+Delete, the
-Mac's Cmd+arrows and Cmd+Backspace, double and triple click; shortcuts for
-strikethrough, inline code, the three lists and quote. Cut did nothing in
-Word-like mode; it cuts. Underline, written `<u>text</u>` (inline HTML, which the
-common renderers draw underlined): read as a span by the document model,
-Ctrl/Cmd+U and a toolbar button. Find gets replace: Ctrl+H (Cmd+Alt+F on a
-Mac), Replace and Replace all, one undo step. `RequestFocus()` for a host's
-Edit menu.
+**`CVideoPlayer::SetRGBAFrameNearest()` covers ordinary video too
+(2026-10-20).** It used to set only the RGBA frame textures (the animation
+path); the YUV converter's render target stayed `GL_LINEAR`, so on OpenGL a
+non-linear adapter still showed ordinary video smoothed. The target now gets
+the same magnification, re-applied whenever `Create()` hands back a new texture
+(keyed on handle, size and format, since GL may reuse a freed name). Metal and
+D3D11 are unaffected: they choose the sampler per draw.
 
-Tests: `CTestMarkdownDocument` (model) and `CTestMarkdownLiveEditor`
-(commands, undo, bindings, find, Word-like rules) for a host's `CTestSuite`;
-`RegisterMarkdownEditorTests()` for its imgui_test_engine tests: twenty
-that drive the widget with real input, one of them checking captured pixels.
-AgendaScene registers all three.
+**Native menus no longer freeze the picture, and held navigation keys work
+again on macOS (2026-10-20).**
 
-**`VID_SetQuitRequestHandler()`.** The window's close button and the
-system's Quit (`SDL_EVENT_QUIT`, including Cmd+Q from SDL's macOS
-application menu) set the quit flag at once, so an app could not ask about
-unsaved work. A handler set here is asked first; returning false keeps the app
-running, and the app quits later with `SYS_Shutdown()`, which does not ask.
-Null (the default) keeps the old behaviour.
+- New `VID_RenderModalFrame()` / `VID_IsModalFrame()` / `VID_GetModalFrameCount()`
+  (`VID_Main.h`). While the OS runs a modal loop on the render thread the
+  engine renders restricted frames: `VID_Render()` only -- no event pump, no
+  `GUI_PostRenderEndFrame()`; `GUI_Render()` skips auto-layout and layout
+  persistence. Video and decode results keep moving behind an open menu.
+- Windows: SDL 3 already sends `SDL_EVENT_WINDOW_EXPOSED` with `data1 == 1`
+  from its 10 ms modal-loop timer (menus, window move/size);
+  `SDL_filterEventCallback` dropped it. It now renders a modal frame. No SDL
+  change. (Cocoa live resize sends the same event.)
+- macOS: an `NSTimer` in `NSEventTrackingRunLoopMode` only, alive between
+  `NSMenuDidBeginTrackingNotification` and the matching end for the last
+  open menu, renders modal frames at the target FPS (clamped 30-120).
+  Measured: an open File menu went from 0 to 59 frames a second.
+- macOS: the display-only navigation/editing keys are no longer permanent
+  key equivalents (this reverses part of the 2026-10-17 entry below). The
+  main-menu route matched plain Down without asking `MTKeyMenu`, fired the
+  item on every auto-repeat and AppKit throttled the repeats by sleeping the
+  main thread (`NSMENU_IS_THROTTLING_REPEATED_MENU_ITEM_INVOCATIONS`):
+  holding Down rendered 0-1 frames a second and the app saw taps, not a held
+  key. The glyph is now installed only while a menu is tracked, so it is
+  still drawn right-aligned whenever a menu is open. Measured after: 120
+  frames a second with 30 repeats a second delivered live.
+- `CMTNativeMenuTrackingState` (`CMTNativeMenuBar.h`), `MT_MacOSProbeMenuTracking`
+  and new `CTestMenuBarMode` steps cover all of it.
 
-Also declared, because they were shipped undeclared: `md4c` (MIT), `imgui_md`
-(MIT) and `imgui_markdown` (Zlib) now have rows in the caps vocabulary's core
-list, so LICENSES.txt names them.
+**macOS menus: `SetEnabled(false)` works, and navigation keys show as real
+shortcuts (2026-10-17).** Both changes are in `CMTNativeMenuBarMacOS.mm`.
+Every menu the bar creates is now an `MTKeyMenu` (an NSMenu subclass).
+
+- `autoenablesItems` is off. AppKit's default re-enabled every item whose
+  target answers its action, so `CMTMenuItem::SetEnabled(false)` was a silent
+  no-op on macOS. Measured: `setEnabled:NO` reads back YES after `[menu
+  update]`.
+- `SDLKeyToNSString` maps the arrows, Home/End, Page Up/Down, Return, keypad
+  Enter, Tab, Escape and forward Delete. They are drawn right-aligned like
+  any shortcut, instead of the app appending "(Down)" to the label.
+- These keys are display-only. `MTKeyMenu::performKeyEquivalent:` declines
+  them, so the key still reaches the app as an SDL event, as before. Measured:
+  AppKit matches a plain Down key equivalent before the window sees the key.
+  Without the veto, a menu item would have swallowed every press and
+  auto-repeat, and taken Return and the arrows away from text fields. AppKit
+  sends the call to each submenu, so the veto covers nested menus too.
+
+**FLAC in Matroska plays in the store build (2026-10-17).** It is decoded by
+AudioToolbox or Media Foundation like the lane's other compressed audio. The
+configuration (STREAMINFO) comes from the track's CodecPrivate.
+
+- New: `EMediaCodecId::FLAC`, plus `MT_AudioFrames::ParseFlacStreamInfo` and
+  `BuildFlacDfLaCookie`.
+  - AudioToolbox takes the whole `dfLa` box as its cookie, with frames per
+    packet set to the stream's max block size and the bit depth in the Apple
+    Lossless source flags. This was measured, not read anywhere: the cookie
+    is byte for byte what AudioFile reports for a .flac.
+  - `CAudioDecoderCompressed{Apple,MF}::Init` takes an optional config.
+  - `CAudioConverterApple::SetMaxFramesPerPacket` sizes the output for FLAC
+    blocks above 4096.
+- Windows: the MF FLAC decoder's `MF_MT_USER_DATA` layout is undocumented,
+  so three candidates are tried in turn and the accepted one is logged. This
+  is unverified.
+- DTS stays the only Matroska audio without an OS decoder.
+- `CTestStoreVideoFormats` adds 16-bit and 24-bit FLAC fixtures, a DTS
+  fixture for the silent/hand-off case, a byte-exact cookie check, and an
+  audio-resumes-at-the-target check after every seek.
+
+**The store build plays MPEG, more Matroska, H.264 AVI and more image formats
+(2026-10-17).** All of it without FFmpeg, decoded by the OS:
+
+- **MPEG-PS, MPEG-TS and DV through the OS lane.**
+  `CVideoSourceAVFoundation::CanProbablyOpen` now claims `.mts .m2ts .m2t .ts
+  .mpg .mpeg .mpe .m1v .m2v .vob .mod .tod .dv`. Measured on macOS 15:
+  AVAssetReader decodes all of them, including 115 real AVCHD camcorder
+  files. The old comment saying it opened none of them was wrong.
+  `CVideoSourceMediaFoundation` claims the PS/DV names too; this is
+  unverified on Windows, but a refusal there falls through to the next tier.
+- **The Matroska lane decodes AC-3, E-AC-3, MP3, MP2 and PCM audio, and
+  MPEG-4 Part 2 video.** Compressed audio goes through
+  `CAudioDecoderCompressedNative`, which gained `EMediaCodecId::EAC3`. DTS
+  and FLAC have no OS decoder: a store build plays those files silent, and a
+  build with FFmpeg hands them to FFmpeg instead of keeping them mute. The
+  AVI lane does the same.
+- **Three Matroska defects, all found on real files:**
+  - `Seek()` landed on the keyframe instead of the target. It is precise now,
+    as `IVideoSource` requires, and so is the AVI lane's.
+  - Tracks written with mkvmerge's header stripping (ContentCompAlgo 3)
+    decoded zero frames. The stripped bytes are now restored per packet.
+  - nestegg refused every block of a track whose ContentEncodingType was
+    omitted. The spec default is 0, and nestegg's other two readers already
+    treated it as 0.
+
+  nestegg also gained `nestegg_track_codec_string`,
+  `nestegg_track_codec_private` and `nestegg_track_content_compression`.
+  These are local additions, not upstream, and are marked in the source.
+- **H.264 in AVI stored as Annex-B** (what every AVI muxer writes for x264)
+  now plays. `MT_AnnexB::BuildAvcCFromAnnexB` builds the avcC from the
+  inline SPS/PPS, and `AnnexBToLengthPrefixed` re-frames each chunk for
+  VideoToolbox.
+- **Image routing tables** are exposed on `CImageData`: `RawExtensions()`
+  (26 LibRaw extensions, up from 9), `PlatformImageExtensions()` and
+  `StbExtraImageExtensions()`.
+  - The platform list is a curated set (JPEG XL, OpenEXR, JPEG 2000, PSD,
+    ICO, DDS, Radiance HDR, PNM, SGI, MPO, JPEG XR) intersected once per
+    process with what ImageIO or WIC reports on the running machine.
+  - `Load()` routes those formats to the OS decoder as a normal decode, so
+    the last-resort path no longer marks them `decodeWasRepaired`.
+- **Where FFmpeg is linked, the OS lane is now a last resort.** It runs only
+  after FFmpeg has refused the file, so nothing that already played changes.
+  In the public tier, whose FFmpeg carries only the commercial demuxers, this
+  is what plays `.dv`.
+- **The Matroska lane's refusal reasons now reach the user.** Two error
+  paths ("no OS decoder for ...", "failed to initialize VP9 decoder") set
+  their reason and then called `FreeResources()`, which cleared it, so the
+  user saw the generic message instead.
+- **Tests:** a new engine test, `CTestStoreVideoFormats`, drives each lane
+  directly. Its opt-in real-media run is `MT_STOREFORMATS_FILES=<a;b>`.
+- **Platform status:** Windows paths are written but unverified. Linux gains
+  only the platform-neutral fixes, since it has no OS decoders.
+
+**Flash video plays without FFmpeg: a native FLV lane.** `CVideoSourceFlv`
+demuxes FLV itself and hands H.264 to the OS packet decoders and AAC/MP3 to the
+OS audio decoders -- the AVI lane's argument, one container further: Adobe
+published the format, and the codecs inside are the ones VideoToolbox,
+AudioToolbox and Media Foundation already decode. It sits after the AVI lane in
+`CVideoPlayer::CreateAndOpenSource` and also claims `.avi`, because Flash video
+saved under an AVI name is common; the AVI lane declines a non-RIFF file in one
+read. Sorenson Spark and VP6 are refused by name, so a private build still falls
+through to FFmpeg for them. Picture size comes from the SPS; duration is checked
+against the file's own last tag (a truncated download kept a 528 s claim for
+29 s of content); `Seek()` is precise, `SeekFast()`/`SeekFastForward()` land
+on keyframes. `CTestFlvLane` -- registered by the photo app's suite, which carries its
+fixtures -- also takes `MT_FLVLANE_FILES` for real-media runs: 43 real FLVs,
+all correct. Design: the photo app's
+`specs/superpowers/specs/2026-10-16-native-flv-lane-design.md`.
+
+**The FFmpeg software-fallback gates follow the FFmpeg mode.**
+`CVideoSourceFFmpeg`'s "no software decode of a withheld codec" gates keyed on
+`MT_COMMERCIAL_BUILD`, but the withheld decoders are linked only for
+`MT_PRIVATE_BUILD`, and `MT_COMMERCIAL_BUILD=1` now forces FFmpeg off -- so the
+gates were dead in the build they named, and the public/free tier (FFmpeg in
+`commercial` mode, no `MT_COMMERCIAL_BUILD`) took the software path to decoders
+it did not have: a WMV failed with a bare open error instead of the
+edition-unsupported token. They key on `!MT_PRIVATE_BUILD` now.
+
+**A private build now reads every format FFmpeg can, and every build decodes
+AV1.** `full` mode -- `MT_PRIVATE_BUILD=1`, never distributed -- configures
+FFmpeg with all demuxers, decoders, parsers and bitstream filters instead of
+the policy lists, which become a floor checked by a new superset guard. It was
+found by Flash video saved under `.avi` names: `ffmpeg` played them and the
+engine reported "cannot open container", because the private build carried
+the same seven demuxers as the store build. Distributed builds are unchanged
+apart from AV1: dav1d 1.5.1 (BSD-2) is now built by all three
+`build-video_codecs` scripts and linked into libavcodec in both modes, since
+FFmpeg's own `av1` decoder is hardware-only. Both modes now assert the FFmpeg
+build is LGPL-only. New build-time tools: `ninja` and `pkg-config` (meson runs
+from a pinned tarball, Python 3 required). See `docs/video_codecs_macos.md`.
+Windows and Linux legs are written but unverified until built on those
+machines.
 
 **The app could die at exec with no crash report, after switching licence
 tiers.** Xcode's copy-files phase overwrites the dylib already in

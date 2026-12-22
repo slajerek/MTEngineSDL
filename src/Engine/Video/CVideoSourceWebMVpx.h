@@ -6,6 +6,7 @@
 #include "IVideoSource.h"
 #include "MT_MediaPacket.h"
 #include "CAudioDecoderAACNative.h"
+#include "CAudioDecoderCompressedNative.h"
 #include <cstdio>
 #include <deque>
 #include <functional>
@@ -108,6 +109,15 @@ private:
 	bool ReadVideoFramePacket(SDecodedVideoFrame &out);
 	void DecodeAudioPacketAAC(nestegg_packet *packet);
 
+	// The rest of what Matroska carries (2026-10-17): MP3, MP2, AC-3 and
+	// E-AC-3 through the OS compressed-audio decoder the AVI and FLV lanes
+	// use, and uncompressed PCM converted here. True when the track was
+	// adopted; false (with a log line naming the codec) leaves the file to
+	// play silent, which beats not playing.
+	bool TryOpenExtraAudioTrack(unsigned int track);
+	void DecodeAudioPacketCompressed(nestegg_packet *packet);
+	void DecodeAudioPacketPcm(nestegg_packet *packet);
+
 	// Pull the next demuxed packet, routing audio to whichever audio decoder
 	// this file needs and handing video back to the caller. Shared by both
 	// video paths, because demuxing is the half that does NOT differ.
@@ -156,6 +166,43 @@ private:
 #ifdef MT_HAVE_NATIVE_AAC
 	std::unique_ptr<CAudioDecoderAACNative> aacDecoder;
 #endif
+#ifdef MT_HAVE_NATIVE_COMPRESSED_AUDIO
+	std::unique_ptr<CAudioDecoderCompressedNative> compressedAudioDecoder;
+#endif
+	EMediaCodecId compressedAudioCodec = EMediaCodecId::Unknown;
+	// FLAC's STREAMINFO-bearing CodecPrivate, kept because a seek re-inits
+	// the decoder after nestegg's copy may be gone.
+	std::vector<u8> compressedAudioConfig;
+	// PRECISE SEEK (IVideoSource::Seek's contract). nestegg_track_seek lands
+	// on the cluster/keyframe at or before the target; frames and audio before
+	// the target are decoded only so the target can be, and are dropped here.
+	// -1 = not skipping. Until 2026-10-17 this lane returned the keyframe
+	// itself -- up to a GOP early -- and CVideoPlayer, which trusts Seek() to
+	// be precise, showed and timed from that frame.
+	double skipUntilPts = -1.0;
+	double audioSkipUntilPts = -1.0;
+
+	// MATROSKA HEADER STRIPPING (ContentCompAlgo 3): mkvmerge 4.x-5.x removed
+	// the bytes every frame of a track starts with -- for H.264, the first
+	// byte of each NAL length prefix -- and stored them once in the track
+	// header. nestegg hands packets back as stored, so they are put back here
+	// (PacketData) or the decoder gets every frame one byte short and shows
+	// nothing. Found 2026-10-17 on a real 2011 file that opened and then
+	// decoded zero frames.
+	std::vector<u8> videoStripPrefix;
+	std::vector<u8> audioStripPrefix;
+	std::vector<u8> videoPacketScratch;
+	std::vector<u8> audioPacketScratch;
+	// nestegg_packet_data with the stripped header restored. Same contract;
+	// the restored bytes live until the next call for the same track.
+	int PacketData(nestegg_packet *packet, unsigned int item, unsigned char **data, size_t *length);
+	// Reads a chosen track's ContentCompression. False: compressed with an
+	// algorithm this lane does not undo (zlib, bzlib, lzo).
+	bool ReadStripPrefix(int track, std::vector<u8> &prefixOut);
+	// A_PCM layout: bits per sample, IEEE float, big-endian. 0 bits = no PCM.
+	int pcmBits = 0;
+	bool pcmFloat = false;
+	bool pcmBigEndian = false;
 	// nestegg owns the CodecPrivate bytes only while the context lives, and
 	// Init() wants them after; copied once at Open() rather than trusted.
 	std::vector<u8> videoCodecPrivate;

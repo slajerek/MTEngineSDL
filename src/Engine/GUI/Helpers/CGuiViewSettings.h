@@ -41,6 +41,11 @@ public:
     int GetSettingsSelectedPaneIndex() const { return settingsSelectedPane; }
     bool IsSettingsPaneVisible(int paneIndex) const { return PaneIsVisible(paneIndex); }
     bool IsSettingsTargetVisible(const char *targetStableId) const { return SettingsShouldShowTarget(targetStableId); }
+    // True while the panel's window -- or a child or popup of it (an open
+    // combo) -- has keyboard focus, as of its last drawn frame. The panel keeps
+    // engine key routing on the view underneath (imGuiWindowSkipFocusCheck), so
+    // the host uses this to stop its own keys while the user works in here.
+    bool IsSettingsWindowFocused() const { return settingsIsOpen && settingsWindowFocused; }
 
     virtual void RenderImGui() override;
     virtual const char *GetImGuiBeginName() const override;
@@ -76,6 +81,10 @@ private:
     CGuiSettingsSearchResult settingsSearchResult;
     bool settingsSearchWasActive = false;
     bool settingsResetContentScroll = false;
+    bool settingsWindowFocused = false;
+    // The pane shown when a search began. Clearing the search returns to it,
+    // unless the user picked a pane in the sidebar meanwhile. -1 = none.
+    int settingsPaneBeforeSearch = -1;
 
     void RebuildSettingsPanes();
     void UpdateSelectionForSearch(bool searchChanged);

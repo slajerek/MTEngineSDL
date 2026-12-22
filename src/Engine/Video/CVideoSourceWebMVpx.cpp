@@ -6,6 +6,7 @@
 #include "DBG_Log.h"
 
 #include <cstring>
+#include <string>
 
 // nestegg (WebM demuxer)
 extern "C" {
@@ -35,9 +36,11 @@ extern "C" {
 #if defined(__APPLE__)
 #include "CVideoDecoderHEVCVT.h"
 #include "CAudioDecoderAACApple.h"
+#include "CAudioDecoderCompressedApple.h"
 #elif defined(_WIN32)
 #include "CVideoDecoderHEVCMF.h"
 #include "CAudioDecoderAACMF.h"
+#include "CAudioDecoderCompressedMF.h"
 #endif
 
 // ============================================================================
@@ -177,10 +180,13 @@ bool CVideoSourceWebMVpx::Open(const char *filePath)
 
 	videoTrack = -1;
 	audioTrack = -1;
+	bool sawAudioTrack = false;
 
 	for (unsigned int i = 0; i < numTracks; i++)
 	{
 		int trackType = nestegg_track_type(demuxCtx, i);
+		if (trackType == NESTEGG_TRACK_AUDIO)
+			sawAudioTrack = true;
 		int trackCodecId = nestegg_track_codec_id(demuxCtx, i);
 
 		if (trackType == NESTEGG_TRACK_VIDEO && videoTrack < 0)
@@ -276,8 +282,44 @@ bool CVideoSourceWebMVpx::Open(const char *filePath)
 			}
 			else
 			{
-				LOGWarning("CVideoSourceWebMVpx::Open: video track %u has unsupported codec %d "
-						   "(this lane decodes VP9, H.264 and HEVC)", i, trackCodecId);
+				// MPEG-4 Part 2 (DivX/XviD) in Matroska: V_MPEG4/ISO/ASP (or SP,
+				// AP). CodecPrivate is the VOS/VOL header -- the same bytes the
+				// AVI lane takes from its first chunk -- and the same OS
+				// decoders read it (2026-10-17).
+				char *idString = nullptr;
+				nestegg_track_codec_string(demuxCtx, i, &idString);
+				const bool isMpeg4Part2 = idString != nullptr &&
+					strncmp(idString, "V_MPEG4/ISO/", 12) == 0 &&
+					strcmp(idString, "V_MPEG4/ISO/AVC") != 0;
+				unsigned char *cp = nullptr;
+				size_t cpLen = 0;
+				if (isMpeg4Part2 &&
+					nestegg_track_codec_private(demuxCtx, i, &cp, &cpLen) == 0 && cp && cpLen > 0)
+				{
+					nestegg_video_params videoParams;
+					memset(&videoParams, 0, sizeof(videoParams));
+					nestegg_track_video_params(demuxCtx, i, &videoParams);
+					videoTrack = static_cast<int>(i);
+					videoCodec = EMediaCodecId::MPEG4Part2;
+					videoCodecPrivate.assign(cp, cp + cpLen);
+					info.width = static_cast<int>(videoParams.width);
+					info.height = static_cast<int>(videoParams.height);
+					uint64_t defaultDuration = 0;
+					if (nestegg_track_default_duration(demuxCtx, i, &defaultDuration) == 0 &&
+						defaultDuration > 0)
+					{
+						info.fps = 1000000000.0 / static_cast<double>(defaultDuration);
+					}
+					info.videoCodecName = "mpeg4";
+					info.colorSpace = 1;   // SD-era codec: BT.601
+					info.fullRange = false;
+				}
+				else
+				{
+					LOGWarning("CVideoSourceWebMVpx::Open: video track %u has codec '%s' "
+							   "(this lane decodes VP8, VP9, H.264, HEVC and MPEG-4 Part 2)",
+							   i, idString ? idString : "?");
+				}
 			}
 		}
 		else if (trackType == NESTEGG_TRACK_AUDIO && audioTrack < 0)
@@ -359,12 +401,32 @@ bool CVideoSourceWebMVpx::Open(const char *filePath)
 							   "AudioSpecificConfig or no OS decoder; continuing without audio", i);
 				}
 			}
-			else
+			else if (!TryOpenExtraAudioTrack(i))
 			{
-				LOGWarning("CVideoSourceWebMVpx::Open: audio track %u has unsupported codec %d "
-						   "(this lane decodes Opus, Vorbis and AAC)", i, trackCodecId);
+				char *idString = nullptr;
+				nestegg_track_codec_string(demuxCtx, i, &idString);
+				LOGWarning("CVideoSourceWebMVpx::Open: audio track %u has codec '%s', which no "
+						   "decoder here reads (Opus, Vorbis, AAC, MP3, MP2, AC-3, E-AC-3, FLAC, PCM); "
+						   "continuing without audio", i, idString ? idString : "?");
 			}
 		}
+	}
+
+	// Header stripping (see the header): undone per packet; any other
+	// ContentCompression cannot be, so the track is refused rather than fed
+	// to a decoder as garbage.
+	if (videoTrack >= 0 && !ReadStripPrefix(videoTrack, videoStripPrefix))
+	{
+		LOGError("CVideoSourceWebMVpx::Open: video track %d is zlib/bzlib/lzo-compressed, "
+				 "which this lane does not decompress", videoTrack);
+		videoTrack = -1;
+	}
+	if (audioTrack >= 0 && !ReadStripPrefix(audioTrack, audioStripPrefix))
+	{
+		LOGWarning("CVideoSourceWebMVpx::Open: audio track %d is zlib/bzlib/lzo-compressed; "
+				   "continuing without audio", audioTrack);
+		audioTrack = -1;
+		info.hasAudio = false;
 	}
 
 	if (videoTrack < 0)
@@ -385,16 +447,17 @@ bool CVideoSourceWebMVpx::Open(const char *filePath)
 		if (!InitPacketVideoDecoder(videoCodecPrivate.data(), videoCodecPrivate.size()))
 		{
 			LOGError("CVideoSourceWebMVpx::Open: no OS decoder for %s", info.videoCodecName.c_str());
-			errorReason = "no OS decoder for " + info.videoCodecName;
-			FreeResources();
+			const std::string why = "no OS decoder for " + info.videoCodecName;
+			FreeResources();   // clears errorReason and info, so the reason is built first and set after
+			errorReason = why;
 			return false;
 		}
 	}
 	else if (!InitVideoDecoder())
 	{
 		LOGError("CVideoSourceWebMVpx::Open: failed to initialize VP9 decoder");
+		FreeResources();   // clears errorReason, so the reason is set after it
 		errorReason = "failed to initialize VP9 decoder";
-		FreeResources();
 		return false;
 	}
 
@@ -409,6 +472,22 @@ bool CVideoSourceWebMVpx::Open(const char *filePath)
 			audioTrack = -1;
 		}
 	}
+
+#if MT_ENABLE_FFMPEG
+	// SILENT IS THE STORE BUILD'S ANSWER, NOT THE PRIVATE BUILD'S. Where
+	// FFmpeg is linked it decodes DTS, TrueHD and the rest, and this
+	// lane -- ahead of it in the player's chain -- must not keep a file it
+	// can only play mute. Refusing hands it on with its sound.
+	if (sawAudioTrack && !info.hasAudio)
+	{
+		LOGD("CVideoSourceWebMVpx::Open: '%s' has audio this lane cannot decode -- left to FFmpeg", filePath);
+		FreeResources();   // clears errorReason, so the reason is set after it
+		errorReason = "this lane cannot decode the file's audio; FFmpeg can";
+		return false;
+	}
+#else
+	(void)sawAudioTrack;
+#endif
 
 	errorReason.clear();
 
@@ -480,8 +559,28 @@ bool CVideoSourceWebMVpx::ReadVideoFrame(SDecodedVideoFrame &out)
 {
 	// One demuxer, two decode models -- dispatched once, here, rather than
 	// branched at every step below.
-	return (videoCodec == EMediaCodecId::Unknown) ? ReadVideoFrameVpx(out)
-												  : ReadVideoFramePacket(out);
+	for (;;)
+	{
+		const bool got = (videoCodec == EMediaCodecId::Unknown) ? ReadVideoFrameVpx(out)
+																: ReadVideoFramePacket(out);
+		if (!got)
+			return false;
+		// PRECISE SEEK: a frame before the target was decoded only so the
+		// target could be. Half a frame of tolerance absorbs the millisecond
+		// rounding of Matroska timestamps.
+		const double halfFrame = 0.5 / (info.fps > 0.0 ? info.fps : 60.0);
+		if (skipUntilPts >= 0.0 && out.pts < skipUntilPts - halfFrame)
+		{
+			if (abortPredicate && abortPredicate())
+			{
+				errorReason.clear();
+				return false;
+			}
+			continue;
+		}
+		skipUntilPts = -1.0;
+		return true;
+	}
 }
 
 // ============================================================================
@@ -498,6 +597,8 @@ nestegg_packet *CVideoSourceWebMVpx::ReadNextVideoPacket()
 			// ret == 0 means EOF, ret < 0 means error. An empty errorReason is
 			// how the caller tells clean EOS from a failure.
 			errorReason = (ret < 0) ? "nestegg_read_packet failed" : "";
+			if (ret < 0)
+				LOGWarning("CVideoSourceWebMVpx: nestegg_read_packet failed (%d)", ret);
 			return nullptr;
 		}
 
@@ -512,6 +613,10 @@ nestegg_packet *CVideoSourceWebMVpx::ReadNextVideoPacket()
 				DecodeAudioPacketAAC(packet);
 			else if (info.audioCodecName == "vorbis")
 				DecodeAudioPacketVorbis(packet);
+			else if (pcmBits > 0)
+				DecodeAudioPacketPcm(packet);
+			else if (compressedAudioCodec != EMediaCodecId::Unknown)
+				DecodeAudioPacketCompressed(packet);
 			else
 				DecodeAudioPacket(packet);
 		}
@@ -591,12 +696,23 @@ bool CVideoSourceWebMVpx::ReadVideoFrameVpx(SDecodedVideoFrame &out)
 // ============================================================================
 bool CVideoSourceWebMVpx::ReadAudio(SDecodedAudio &out)
 {
-	if (pendingAudioFrames.empty())
-		return false;
-
-	out = std::move(pendingAudioFrames.front());
-	pendingAudioFrames.pop_front();
-	return true;
+	while (!pendingAudioFrames.empty())
+	{
+		out = std::move(pendingAudioFrames.front());
+		pendingAudioFrames.pop_front();
+		// After a precise seek, audio that ENDS before the target belongs to
+		// the stretch decoded only to reach it; the first block that reaches
+		// the target plays, whole.
+		if (audioSkipUntilPts >= 0.0 && out.channels > 0 && out.sampleRate > 0)
+		{
+			const double dur = (double)out.pcm.size() / (double)out.channels / (double)out.sampleRate;
+			if (out.pts + dur <= audioSkipUntilPts)
+				continue;
+		}
+		audioSkipUntilPts = -1.0;
+		return true;
+	}
+	return false;
 }
 
 // ============================================================================
@@ -608,7 +724,7 @@ void CVideoSourceWebMVpx::DecodeNextVideoChunk()
 
 	unsigned char *data = nullptr;
 	size_t dataLen = 0;
-	int ret = nestegg_packet_data(currentVideoPacket, i, &data, &dataLen);
+	int ret = PacketData(currentVideoPacket, i, &data, &dataLen);
 	if (ret != 0 || !data || dataLen == 0)
 		return;
 
@@ -669,7 +785,7 @@ void CVideoSourceWebMVpx::DecodeAudioPacket(nestegg_packet *packet)
 	{
 		unsigned char *data = nullptr;
 		size_t dataLen = 0;
-		int ret = nestegg_packet_data(packet, i, &data, &dataLen);
+		int ret = PacketData(packet, i, &data, &dataLen);
 		if (ret != 0 || !data || dataLen == 0)
 			continue;
 
@@ -748,8 +864,9 @@ bool CVideoSourceWebMVpx::InitPacketVideoDecoder(const u8 *codecPrivate, size_t 
 	packetDecoder.reset(vt);
 #elif defined(_WIN32)
 	packetDecoder.reset(new CVideoDecoderHEVCMF(
-		(videoCodec == EMediaCodecId::H264) ? CVideoDecoderHEVCMF::ECodec::H264
-											: CVideoDecoderHEVCMF::ECodec::HEVC));
+		(videoCodec == EMediaCodecId::H264)       ? CVideoDecoderHEVCMF::ECodec::H264 :
+		(videoCodec == EMediaCodecId::MPEG4Part2) ? CVideoDecoderHEVCMF::ECodec::MPEG4V
+												  : CVideoDecoderHEVCMF::ECodec::HEVC));
 #else
 	// Linux has no OS video decoder to route to. Returning false here is what
 	// makes CVideoPlayer's chain fall through to FFmpeg in a private build,
@@ -779,8 +896,14 @@ bool CVideoSourceWebMVpx::InitPacketVideoDecoder(const u8 *codecPrivate, size_t 
 	// this with libavcodec's mp4toannexb bitstream filter, which a store build
 	// does not have -- MT_AnnexB is that conversion, written to be testable
 	// without the platform that needs it.
-	wantsAnnexB = packetDecoder->WantsAnnexB();
-	if (wantsAnnexB)
+	// MPEG-4 Part 2 is not NAL-carried: its packets and its VOL header go to
+	// the decoder as they are, whatever framing the decoder prefers for H.264.
+	wantsAnnexB = (videoCodec != EMediaCodecId::MPEG4Part2) && packetDecoder->WantsAnnexB();
+	if (videoCodec == EMediaCodecId::MPEG4Part2)
+	{
+		// nothing to convert
+	}
+	else if (wantsAnnexB)
 	{
 		if (!MT_AnnexB::ParseConfigRecord(codecPrivate, codecPrivateLen, isHevc,
 										  annexBParameterSets, nalLengthSize))
@@ -861,7 +984,7 @@ bool CVideoSourceWebMVpx::ReadVideoFramePacket(SDecodedVideoFrame &out)
 				unsigned int i = currentVideoPacketChunk++;
 				unsigned char *data = nullptr;
 				size_t dataLen = 0;
-				if (nestegg_packet_data(currentVideoPacket, i, &data, &dataLen) != 0 ||
+				if (PacketData(currentVideoPacket, i, &data, &dataLen) != 0 ||
 					!data || dataLen == 0)
 					continue;
 
@@ -928,7 +1051,7 @@ void CVideoSourceWebMVpx::DecodeAudioPacketAAC(nestegg_packet *packet)
 	{
 		unsigned char *data = nullptr;
 		size_t dataLen = 0;
-		if (nestegg_packet_data(packet, i, &data, &dataLen) != 0 || !data || dataLen == 0)
+		if (PacketData(packet, i, &data, &dataLen) != 0 || !data || dataLen == 0)
 			continue;
 
 		std::vector<s16> pcm;
@@ -963,6 +1086,255 @@ void CVideoSourceWebMVpx::DecodeAudioPacketAAC(nestegg_packet *packet)
 #endif
 }
 
+
+// ============================================================================
+// Header stripping (ContentCompAlgo 3)
+// ============================================================================
+bool CVideoSourceWebMVpx::ReadStripPrefix(int track, std::vector<u8> &prefixOut)
+{
+	prefixOut.clear();
+	uint64_t algo = 0;
+	unsigned char *settings = nullptr;
+	size_t len = 0;
+	const int r = nestegg_track_content_compression(demuxCtx, static_cast<unsigned int>(track),
+													&algo, &settings, &len);
+	if (r != 0)
+		return true;              // not compressed (or unreadable: play as stored)
+	if (algo != 3)
+		return false;             // zlib / bzlib / lzo: not undone here
+	if (settings != nullptr && len > 0)
+		prefixOut.assign(settings, settings + len);
+	LOGD("CVideoSourceWebMVpx: track %d uses header stripping (%zu bytes restored per frame)",
+		 track, prefixOut.size());
+	return true;
+}
+
+int CVideoSourceWebMVpx::PacketData(nestegg_packet *packet, unsigned int item,
+									unsigned char **data, size_t *length)
+{
+	const int r = nestegg_packet_data(packet, item, data, length);
+	if (r != 0 || *data == nullptr)
+		return r;
+	unsigned int track = 0;
+	nestegg_packet_track(packet, &track);
+	const bool isVideo = static_cast<int>(track) == videoTrack;
+	const std::vector<u8> &prefix = isVideo ? videoStripPrefix : audioStripPrefix;
+	if (prefix.empty())
+		return r;
+	std::vector<u8> &scratch = isVideo ? videoPacketScratch : audioPacketScratch;
+	scratch.clear();
+	scratch.reserve(prefix.size() + *length);
+	scratch.insert(scratch.end(), prefix.begin(), prefix.end());
+	scratch.insert(scratch.end(), *data, *data + *length);
+	*data = scratch.data();
+	*length = scratch.size();
+	return r;
+}
+
+// ============================================================================
+// MP3 / MP2 / AC-3 / E-AC-3 / FLAC / PCM in Matroska (2026-10-17)
+//
+// nestegg names only some of these (MP3, FLAC, PCM) and merges the three PCM
+// layouts into one id, so the CodecID string decides. The compressed five go
+// to the OS decoder the AVI and FLV lanes already use -- AudioToolbox or Media
+// Foundation, whose licences cover AC-3 and E-AC-3 -- and PCM needs no
+// decoder at all. DTS is the one common Matroska audio codec left out: no OS
+// decoder reads it on either platform, so those files play silent with a log
+// line naming the codec (or go to FFmpeg, where it is linked).
+// ============================================================================
+bool CVideoSourceWebMVpx::TryOpenExtraAudioTrack(unsigned int track)
+{
+	char *idString = nullptr;
+	if (nestegg_track_codec_string(demuxCtx, track, &idString) != 0 || idString == nullptr)
+		return false;
+	const std::string id(idString);
+
+	nestegg_audio_params audioParams;
+	memset(&audioParams, 0, sizeof(audioParams));
+	nestegg_track_audio_params(demuxCtx, track, &audioParams);
+	const u32 rate = static_cast<u32>(audioParams.rate + 0.5);
+	const int channels = static_cast<int>(audioParams.channels);
+	if (rate == 0 || channels <= 0)
+	{
+		LOGWarning("CVideoSourceWebMVpx: audio track %u ('%s') gives no rate or channel count",
+				   track, id.c_str());
+		return false;
+	}
+
+	// PCM: interleaved samples, nothing to decode.
+	if (id == "A_PCM/INT/LIT" || id == "A_PCM/INT/BIG" || id == "A_PCM/FLOAT/IEEE")
+	{
+		const int bits = static_cast<int>(audioParams.depth);
+		const bool isFloat = (id == "A_PCM/FLOAT/IEEE");
+		const bool supported = isFloat ? (bits == 32 || bits == 64)
+									   : (bits == 16 || bits == 24 || bits == 32 ||
+										  (bits == 8 && id == "A_PCM/INT/LIT"));
+		if (!supported)
+		{
+			LOGWarning("CVideoSourceWebMVpx: %d-bit '%s' audio is not handled", bits, id.c_str());
+			return false;
+		}
+		pcmBits = bits;
+		pcmFloat = isFloat;
+		pcmBigEndian = (id == "A_PCM/INT/BIG");
+		audioTrack = static_cast<int>(track);
+		audioChannelCount = channels;
+		info.hasAudio = true;
+		info.audioChannels = channels;
+		info.audioSampleRate = rate;
+		info.audioCodecName = "pcm";
+		return true;
+	}
+
+	EMediaCodecId codec = EMediaCodecId::Unknown;
+	const char *name = "";
+	if (id == "A_MPEG/L3")                          { codec = EMediaCodecId::MP3;  name = "mp3"; }
+	else if (id == "A_MPEG/L2")                     { codec = EMediaCodecId::MP2;  name = "mp2"; }
+	else if (id == "A_AC3" || id.rfind("A_AC3/", 0) == 0) { codec = EMediaCodecId::AC3; name = "ac3"; }
+	else if (id == "A_EAC3")                        { codec = EMediaCodecId::EAC3; name = "eac3"; }
+	else if (id == "A_FLAC")                        { codec = EMediaCodecId::FLAC; name = "flac"; }
+	if (codec == EMediaCodecId::Unknown)
+		return false;
+
+	// FLAC's decoder needs STREAMINFO, which Matroska keeps in CodecPrivate
+	// ("fLaC" + metadata blocks). The other three are self-describing.
+	compressedAudioConfig.clear();
+	if (codec == EMediaCodecId::FLAC)
+	{
+		unsigned char *cp = nullptr;
+		size_t cpLen = 0;
+		if (nestegg_track_codec_private(demuxCtx, track, &cp, &cpLen) != 0 || cp == nullptr || cpLen == 0)
+		{
+			LOGWarning("CVideoSourceWebMVpx: FLAC track %u has no CodecPrivate", track);
+			return false;
+		}
+		compressedAudioConfig.assign(cp, cp + cpLen);
+	}
+
+#ifdef MT_HAVE_NATIVE_COMPRESSED_AUDIO
+	compressedAudioDecoder.reset(new CAudioDecoderCompressedNative());
+	if (!compressedAudioDecoder->Init(codec, rate, channels,
+									  compressedAudioConfig.empty() ? nullptr : compressedAudioConfig.data(),
+									  compressedAudioConfig.size()))
+	{
+		LOGWarning("CVideoSourceWebMVpx: %s decoder init failed: %s; continuing without audio",
+				   name, compressedAudioDecoder->GetErrorReason().c_str());
+		compressedAudioDecoder.reset();
+		return false;
+	}
+	compressedAudioCodec = codec;
+	audioTrack = static_cast<int>(track);
+	audioChannelCount = channels;
+	info.hasAudio = true;
+	info.audioChannels = channels;
+	info.audioSampleRate = rate;
+	info.audioCodecName = name;
+	return true;
+#else
+	LOGWarning("CVideoSourceWebMVpx: no OS audio decoder on this platform for %s", name);
+	return false;
+#endif
+}
+
+void CVideoSourceWebMVpx::DecodeAudioPacketCompressed(nestegg_packet *packet)
+{
+#ifdef MT_HAVE_NATIVE_COMPRESSED_AUDIO
+	if (!compressedAudioDecoder)
+		return;
+
+	unsigned int numChunks = 0;
+	nestegg_packet_count(packet, &numChunks);
+	uint64_t tstampNs = 0;
+	nestegg_packet_tstamp(packet, &tstampNs);
+	const double pts = static_cast<double>(tstampNs) / 1000000000.0;
+
+	for (unsigned int i = 0; i < numChunks; i++)
+	{
+		unsigned char *data = nullptr;
+		size_t dataLen = 0;
+		if (PacketData(packet, i, &data, &dataLen) != 0 || !data || dataLen == 0)
+			continue;
+
+		std::vector<s16> pcm;
+		int channels = 0;
+		u32 rate = 0;
+		if (!compressedAudioDecoder->DecodeChunk((const u8 *)data, (int)dataLen, pcm, channels, rate))
+		{
+			LOGError("CVideoSourceWebMVpx::DecodeAudioPacketCompressed: %s",
+					 compressedAudioDecoder->GetErrorReason().c_str());
+			continue;
+		}
+		if (pcm.empty())
+			continue;
+
+		SDecodedAudio audio;
+		audio.channels = (channels > 0) ? channels : audioChannelCount;
+		audio.sampleRate = (rate > 0) ? rate : info.audioSampleRate;
+		audio.pts = pts;
+		audio.pcm = std::move(pcm);
+		// The decoder's layout wins: AC-3 5.1 comes out downmixed.
+		info.audioSampleRate = audio.sampleRate;
+		info.audioChannels = audio.channels;
+		pendingAudioFrames.push_back(std::move(audio));
+	}
+#else
+	(void)packet;
+#endif
+}
+
+void CVideoSourceWebMVpx::DecodeAudioPacketPcm(nestegg_packet *packet)
+{
+	unsigned int numChunks = 0;
+	nestegg_packet_count(packet, &numChunks);
+	uint64_t tstampNs = 0;
+	nestegg_packet_tstamp(packet, &tstampNs);
+	const double pts = static_cast<double>(tstampNs) / 1000000000.0;
+	const size_t bytesPerSample = static_cast<size_t>(pcmBits / 8);
+
+	for (unsigned int i = 0; i < numChunks; i++)
+	{
+		unsigned char *data = nullptr;
+		size_t dataLen = 0;
+		if (PacketData(packet, i, &data, &dataLen) != 0 || !data || dataLen == 0)
+			continue;
+
+		const size_t count = dataLen / bytesPerSample;
+		SDecodedAudio audio;
+		audio.channels = audioChannelCount;
+		audio.sampleRate = info.audioSampleRate;
+		audio.pts = pts;
+		audio.pcm.resize(count);
+		for (size_t k = 0; k < count; k++)
+		{
+			const u8 *b = data + k * bytesPerSample;
+			s16 v = 0;
+			if (pcmFloat)
+			{
+				double f;
+				if (pcmBits == 32) { float x; memcpy(&x, b, 4); f = x; }
+				else               { memcpy(&f, b, 8); }
+				if (f > 1.0) f = 1.0;
+				if (f < -1.0) f = -1.0;
+				v = static_cast<s16>(f * 32767.0);
+			}
+			else if (pcmBits == 8)
+			{
+				v = static_cast<s16>((static_cast<int>(b[0]) - 128) << 8);   // 8-bit PCM is unsigned
+			}
+			else if (pcmBigEndian)
+			{
+				v = static_cast<s16>((b[0] << 8) | b[1]);                   // keep the top 16 bits
+			}
+			else
+			{
+				v = static_cast<s16>((b[bytesPerSample - 1] << 8) | b[bytesPerSample - 2]);
+			}
+			audio.pcm[k] = v;
+		}
+		if (!audio.pcm.empty())
+			pendingAudioFrames.push_back(std::move(audio));
+	}
+}
 
 // ============================================================================
 // Vorbis, through Tremor
@@ -1068,7 +1440,7 @@ void CVideoSourceWebMVpx::DecodeAudioPacketVorbis(nestegg_packet *packet)
 	{
 		unsigned char *data = nullptr;
 		size_t dataLen = 0;
-		if (nestegg_packet_data(packet, i, &data, &dataLen) != 0 || !data || dataLen == 0)
+		if (PacketData(packet, i, &data, &dataLen) != 0 || !data || dataLen == 0)
 			continue;
 
 		ogg_packet op;
@@ -1140,6 +1512,11 @@ bool CVideoSourceWebMVpx::Seek(double seconds)
 		seconds = 0.0;
 	if (info.duration > 0.0 && seconds > info.duration)
 		seconds = info.duration;
+	// A target at or past the last frame means the last frame: the precise
+	// skip below would otherwise run off the end toward a time no frame has.
+	const double frameDur = 1.0 / (info.fps > 0.0 ? info.fps : 30.0);
+	if (info.duration > frameDur && seconds > info.duration - frameDur)
+		seconds = info.duration - frameDur;
 
 	uint64_t tstampNs = static_cast<uint64_t>(seconds * 1000000000.0);
 	int ret = nestegg_track_seek(demuxCtx, static_cast<unsigned int>(videoTrack), tstampNs);
@@ -1171,12 +1548,24 @@ bool CVideoSourceWebMVpx::Seek(double seconds)
 		aacDecoder->Init(audioCodecPrivate.data(), (int)audioCodecPrivate.size());
 	}
 #endif
+#ifdef MT_HAVE_NATIVE_COMPRESSED_AUDIO
+	// Re-Init drops the half frame carried from before the seek.
+	if (compressedAudioDecoder)
+		compressedAudioDecoder->Init(compressedAudioCodec, info.audioSampleRate, audioChannelCount,
+									 compressedAudioConfig.empty() ? nullptr : compressedAudioConfig.data(),
+									 compressedAudioConfig.size());
+#endif
 
 	// Discard anything queued ahead of the seek point
 	FreeCurrentVideoPacket();
 	pendingVideoImages.clear();
 	pendingAudioFrames.clear();
 	errorReason.clear();
+
+	// Precise: decode forward from the keyframe nestegg landed on, dropping
+	// what precedes the target (ReadVideoFrame / ReadAudio).
+	skipUntilPts = (seconds > 0.0) ? seconds : -1.0;
+	audioSkipUntilPts = skipUntilPts;
 
 	return (ret == 0);
 }
@@ -1227,6 +1616,20 @@ void CVideoSourceWebMVpx::FreeResources()
 #ifdef MT_HAVE_NATIVE_AAC
 	aacDecoder.reset();
 #endif
+#ifdef MT_HAVE_NATIVE_COMPRESSED_AUDIO
+	compressedAudioDecoder.reset();
+#endif
+	compressedAudioCodec = EMediaCodecId::Unknown;
+	compressedAudioConfig.clear();
+	skipUntilPts = -1.0;
+	audioSkipUntilPts = -1.0;
+	videoStripPrefix.clear();
+	audioStripPrefix.clear();
+	videoPacketScratch.clear();
+	audioPacketScratch.clear();
+	pcmBits = 0;
+	pcmFloat = false;
+	pcmBigEndian = false;
 	videoCodec = EMediaCodecId::Unknown;
 	videoCodecPrivate.clear();
 	audioCodecPrivate.clear();

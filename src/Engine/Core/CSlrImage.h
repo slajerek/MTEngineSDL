@@ -189,6 +189,26 @@ public:
 	float rasterHeight;
 	float rasterWidth;
 
+	// The LOGICAL size of the picture these pixels came from, for a decode
+	// made smaller than its file (a DCT-scaled JPEG: CImageData::sourceWidth /
+	// sourceHeight, carried in by LoadImageForRebinding). 0 = "same as
+	// width/height" -- every image that was not decimated, which is every
+	// image a host builds itself. Read through SourceWidth()/SourceHeight(),
+	// never directly. Texture space (UVs, rasterWidth, width) is untouched:
+	// only a consumer that measures in picture pixels (the moving pane's
+	// paneWidth/paneHeight) reads this.
+	float sourceWidth = 0.0f;
+	float sourceHeight = 0.0f;
+	float SourceWidth() const  { return sourceWidth  > 0.0f ? sourceWidth  : width;  }
+	float SourceHeight() const { return sourceHeight > 0.0f ? sourceHeight : height; }
+	// Every loader that takes a CImageData calls this: copies the source size
+	// when the CImageData recorded one, else sets 0/0 -- so a reused CSlrImage
+	// never keeps the previous picture's size.
+	void CarrySourceSize(const CImageData *imageData);
+	// Every loader that does NOT take a CImageData (a file path, a CSlrFile)
+	// calls this first: such a source is never decimated, so it is 0/0.
+	void ResetSourceSize() { sourceWidth = 0.0f; sourceHeight = 0.0f; }
+
 	float defaultTexStartX;
 	float defaultTexEndX;
 	float defaultTexStartY;

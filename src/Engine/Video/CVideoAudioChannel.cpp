@@ -286,6 +286,11 @@ void CVideoAudioChannel::MixIn(int *mixBuffer, u32 numSamples, int numAudioChann
 	if (bypass)
 		return;
 
+	// PAUSED gate: consume nothing, contribute nothing. The ring holds its
+	// PCM and the A/V clock (readPos) holds still until Play() drops the gate.
+	if (paused.load(std::memory_order_acquire))
+		return;
+
 	// SILENT-DRAIN gate. Two independent reasons to contribute silence:
 	//  - isMuted: the host's (sticky) mute.
 	//  - seekPending: a seek is in the player's mailbox but the decode thread

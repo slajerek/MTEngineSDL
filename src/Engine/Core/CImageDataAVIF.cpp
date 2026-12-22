@@ -7,6 +7,7 @@
 
 bool CImageData::LoadAVIF(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     avifDecoder *dec = avifDecoderCreate();
     if (!dec)
     {
@@ -89,6 +90,7 @@ bool CImageData::LoadAVIF(const char *fileName)
 
 bool CImageData::LoadAVIF(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     LOGError("CImageData::LoadAVIF: AVIF not supported on this build (%s)", fileName);
     return false;
 }

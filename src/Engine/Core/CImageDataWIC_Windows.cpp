@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>    // the IWICColorContext array WIC fills
 #include <new>       // std::nothrow
+#include <cwctype>   // towlower (QueryPlatformDecoderIdentifiers)
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -45,6 +46,7 @@ namespace
 
 bool CImageData::LoadWithWIC_Windows(const char *fileName)
 {
+	ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
 	WicComScope com;
 
 	WicPtr<IWICImagingFactory> factory;
@@ -288,6 +290,66 @@ CImageData::EHeifAvailability CImageData::GetHeifAvailability()
 	// WIC is present but no decoder claims the HEIF container: that IS the
 	// missing-package case, and the only state carrying an install URL.
 	return found ? HEIF_AVAILABLE : HEIF_UNAVAILABLE_SYSTEM_CODEC_MISSING;
+}
+
+// What WIC decodes on this machine, as the lowercase file extensions its
+// registered decoders declare (".jxr,.wdp" style, comma-separated per codec).
+// Store-installed codec extensions (JPEG XL, HEIF, WebP, RAW) register here
+// too, which is the point: the engine lists what THIS machine can read.
+// UNVERIFIED on Windows as written -- the Windows handover runs it.
+void CImageData::QueryPlatformDecoderIdentifiers(std::vector<std::string> &out)
+{
+	out.clear();
+	WicComScope com;
+
+	WicPtr<IWICImagingFactory> factory;
+	HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+	                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+	if (FAILED(hr) || !factory)
+		return;
+
+	WicPtr<IEnumUnknown> components;
+	hr = factory->CreateComponentEnumerator(WICDecoder, WICComponentEnumerateDefault,
+	                                        &components);
+	if (FAILED(hr) || !components)
+		return;
+
+	IUnknown *unknown = nullptr;
+	ULONG fetched = 0;
+	while (components->Next(1, &unknown, &fetched) == S_OK && fetched == 1)
+	{
+		IWICBitmapDecoderInfo *info = nullptr;
+		if (SUCCEEDED(unknown->QueryInterface(IID_PPV_ARGS(&info))) && info)
+		{
+			// Two calls: the first asks for the length, the second fills.
+			UINT len = 0;
+			if (SUCCEEDED(info->GetFileExtensions(0, nullptr, &len)) && len > 0)
+			{
+				std::wstring exts(len, L'\0');
+				if (SUCCEEDED(info->GetFileExtensions(len, &exts[0], &len)))
+				{
+					std::string cur;
+					for (wchar_t wc : exts)
+					{
+						if (wc == L',' || wc == L'\0')
+						{
+							if (!cur.empty()) out.push_back(cur);
+							cur.clear();
+							if (wc == L'\0') break;
+						}
+						else if (wc != L' ' && wc < 128)
+						{
+							cur.push_back((char)towlower(wc));
+						}
+					}
+					if (!cur.empty()) out.push_back(cur);
+				}
+			}
+			info->Release();
+		}
+		unknown->Release();
+		unknown = nullptr;
+	}
 }
 
 #endif // WIN32

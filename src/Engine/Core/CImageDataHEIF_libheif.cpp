@@ -8,6 +8,7 @@
 
 bool CImageData::LoadHEIF_libheif(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     heif_context *ctx = heif_context_alloc();
     if (ctx == nullptr)
     {
@@ -86,6 +87,7 @@ bool CImageData::LoadHEIF_libheif(const char *fileName)
 
 bool CImageData::LoadHEIF_libheif(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     LOGError("CImageData::LoadHEIF_libheif: libheif not compiled in (%s)", fileName);
     return false;
 }

@@ -3,6 +3,7 @@
 
 #include "SYS_Defs.h"
 #include <string>
+#include <vector>
 #include "SYS_Main.h"
 #include "SYS_Funct.h"
 // For EExifColorSpaceHint / EExifColorHintSource on the preview hint below.
@@ -216,6 +217,37 @@ typedef enum
 */
 
 
+// ---- Optional DCT decode-scale request (JPEG decimation, plan 2026-10-23 D-1) ----
+//
+// Asks CImageData::Load to decode a JPEG straight from the DCT at 1/8, 1/4,
+// 1/2 or 1/1 (libjpeg's scale_num/8) instead of at full size. ONLY the
+// libjpeg-turbo path honours it: PNG, the platform decoders, CMYK on Apple,
+// a damaged JPEG (the stb / repair chain), a lossless JPEG (libjpeg forces
+// 1/1) and every other format decode at full size and report so.
+//
+// An all-zero request is NO request: Load(f, d, {}) is byte-for-byte
+// Load(f, d), fields included.
+//  - fitWidth x fitHeight (both > 0): the smallest scale whose output still
+//    covers that box in its LIMITING dimension -- out_w >= fitWidth OR
+//    out_h >= fitHeight -- so the image fitted into the box is never upscaled.
+//  - maxDimension (> 0): then keep halving while max(out_w, out_h) exceeds it.
+// Odd eighths (3/8, 5/8...) are never chosen: measured never faster than 1/2.
+struct SMTDecodeScaleRequest
+{
+	int fitWidth = 0;
+	int fitHeight = 0;
+	int maxDimension = 0;
+	bool IsSet() const { return fitWidth > 0 || fitHeight > 0 || maxDimension > 0; }
+};
+
+// D-1 steps 1 and 2 as a pure function: the scale in eighths (1, 2, 4 or 8)
+// that `req` picks for a srcW x srcH JPEG (its SOF dims), out(e) being
+// libjpeg's own jdiv_round_up(src * e, 8). `upscaleTolerance` T lets the
+// output fall short of the fit box by up to T (out * (1 + T) >= fit); the
+// turbo path in Load uses T = 0 (maintainer decision Q1: never soft at fit).
+// An unset request, or non-positive source dims, answers 8.
+int MT_DecodeScaleEighthsFor(int srcW, int srcH, const SMTDecodeScaleRequest &req, float upscaleTolerance);
+
 struct SMTUltraHdrOutputTransform;   // MT_UltraHdr.h: LoadUltraHdrLinear's optional output transform
 struct SMTGainMapApply;              // MT_UltraHdr.h: LoadUltraHdrBaseAndMap's apply parameters
 
@@ -290,6 +322,27 @@ public:
 	// itself is damaged and the host should say so rather than pretend
 	// otherwise. Reset by Load() before every dispatch, like the colour hints.
 	bool decodeWasRepaired = false;
+
+	// What a decode-scale request (SMTDecodeScaleRequest) did to THESE pixels.
+	//  - sourceWidth/sourceHeight: the full-resolution size of THESE pixels,
+	//    in the pixels' current orientation, when width/height are a
+	//    DCT-scaled decode; 0 means "same as width/height" to every reader.
+	//    The decoder sets it in stored orientation (as it sets width/height);
+	//    a host that turns the pixels turns it with them (e.g. when it
+	//    applies EXIF orientation), so it is never turned again by a reader.
+	//  - decodeScaleEighths: the scale libjpeg actually applied, read from its
+	//    output against the SOF dims (not the requested one): 8 = full size.
+	// Set only by the turbo path, only on a successful decode of a SET request
+	// (a request that left the scale at 8 still records the source size);
+	// 0/0/8 from every other path, and from Load(f, d) / Load(f, d, {}).
+	// LIFECYCLE: reset at the top of EVERY public loader
+	// (ResetDecodeScaleOutputs; the fail-closed HDR loaders reset when they
+	// commit pixels instead, so a refusal leaves the image untouched), copied
+	// by the copy constructor and by CopyDataFrom, and never touched by a
+	// manually constructed image -- which therefore reads as unscaled.
+	int sourceWidth = 0, sourceHeight = 0;
+	int decodeScaleEighths = 8;
+	void ResetDecodeScaleOutputs() { sourceWidth = 0; sourceHeight = 0; decodeScaleEighths = 8; }
 
 	// IMG_TYPE_RGBA_16F only: are the half pixels LINEAR, or already in the
 	// surface's encoding? (S-5 Phase 2 contract.)
@@ -413,6 +466,9 @@ public:
 	void Save(const char *fileName);
 	void SaveScaled(const char *fileName, short int min, short int max);
 	bool Load(const char *fileName, bool dealloc);
+	// The same, with an optional DCT decode-scale request (honoured only on
+	// the libjpeg-turbo path; see SMTDecodeScaleRequest). Load(f, d) forwards {}.
+	bool Load(const char *fileName, bool dealloc, const SMTDecodeScaleRequest &scale);
 	// Retry a failed JPEG with the file repaired in memory (missing EOI).
 	bool LoadRepairedJpeg(const char *fileName);
 	bool LoadKTX2(const char *fileName);  // KTX2/UASTC decode: compressed blocks or RGBA32 fallback
@@ -424,6 +480,10 @@ public:
 	// continuously fuzzed, facing what is by definition untrusted input.
 	// Falls back to the stb chain in Load() when it refuses a file.
 	bool LoadPNG(const char *fileName);
+	// JPEG XL through the bundled BSD-licensed libjxl. This is the portable,
+	// Store-safe path; WIC's ARM64 extension may advertise .jxl yet fail to
+	// instantiate its decoder.
+	bool LoadJXL(const char *fileName);
 
 	// 16-bit colour access. GetPixelResultRGBA answers in 8 bits for any type
 	// (scaling a 16-bit image down); these two are for callers that want the
@@ -579,6 +639,34 @@ public:
 	// Last resort: hand the file to the operating system's own decoder after
 	// ours has refused it. Returns false on platforms without one (Linux).
 	bool LoadWithPlatformDecoder(const char *fileName);
+
+	// FORMAT ROUTING TABLES (2026-10-17), exposed so a host derives its own
+	// "is this an image" tables from the decoder's -- or tests them against
+	// it -- instead of keeping a copy that drifts. Every entry is lowercase
+	// with the leading dot; the predicates compare case-insensitively.
+	//
+	// Camera RAW: routed to LibRaw (LoadRAWPreview). LibRaw identifies the
+	// camera from the CONTENT, so these only decide which files reach it.
+	static const std::vector<std::string> &RawExtensions();
+	static bool IsRawExtension(const char *extWithDot);
+	// Curated special formats supported by either the bundled decoder (JPEG XL)
+	// or the OS image decoder (ImageIO / WIC) ON THIS MACHINE: OpenEXR, JPEG
+	// 2000, PSD, ICO, DDS, Radiance HDR, JPEG XR, ... . The OS-backed entries
+	// are intersected once per process with what the OS reports; .jxl is always
+	// present because bundled libjxl is authoritative. Linux therefore lists
+	// JXL even though it has no platform decoder. Load() treats these as normal
+	// decodes, not the damaged-file last resort.
+	static const std::vector<std::string> &PlatformImageExtensions();
+	static bool IsPlatformImageExtension(const char *extWithDot);
+	// Formats stb_image decodes beyond the core set, on every platform: the
+	// PSD composite, Radiance HDR and binary PGM/PPM. Where the platform
+	// decoder also lists one it is tried first (ImageIO reads CMYK and 16-bit
+	// PSDs that stb refuses); stb is what Linux has.
+	static const std::vector<std::string> &StbExtraImageExtensions();
+	// Internal to PlatformImageExtensions: what the OS decoder says it reads
+	// -- UTIs on Apple (CGImageSourceCopyTypeIdentifiers), lowercase file
+	// extensions on Windows (WIC decoder infos), nothing on Linux.
+	static void QueryPlatformDecoderIdentifiers(std::vector<std::string> &out);
 	bool LoadHEIF_libheif(const char *fileName);
 	bool LoadAVIF(const char *fileName);
 	bool LoadRAWPreview(const char *fileName);

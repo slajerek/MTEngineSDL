@@ -110,6 +110,12 @@
 #define ID_CONTENT_ENCODING         0x6240
 #define ID_CONTENT_ENCODING_TYPE    0x5033
 
+/* Compression Elements (MTEngineSDL addition: parsed so header stripping can
+   be undone by the caller -- see nestegg_track_content_compression) */
+#define ID_CONTENT_COMPRESSION      0x5034
+#define ID_CONTENT_COMP_ALGO        0x4254
+#define ID_CONTENT_COMP_SETTINGS    0x4255
+
 /* Encryption Elements */
 #define ID_CONTENT_ENCRYPTION       0x5035
 #define ID_CONTENT_ENC_ALGO         0x47e1
@@ -326,9 +332,15 @@ struct content_encryption {
   struct ebml_list content_enc_aes_settings;
 };
 
+struct content_compression {
+  struct ebml_type content_comp_algo;
+  struct ebml_type content_comp_settings;
+};
+
 struct content_encoding {
   struct ebml_type content_encoding_type;
   struct ebml_list content_encryption;
+  struct ebml_list content_compression;
 };
 
 struct content_encodings {
@@ -572,9 +584,16 @@ static struct ebml_element_desc ne_content_encryption_elements[] = {
   E_LAST
 };
 
+static struct ebml_element_desc ne_content_compression_elements[] = {
+  E_FIELD(ID_CONTENT_COMP_ALGO, TYPE_UINT, struct content_compression, content_comp_algo),
+  E_FIELD(ID_CONTENT_COMP_SETTINGS, TYPE_BINARY, struct content_compression, content_comp_settings),
+  E_LAST
+};
+
 static struct ebml_element_desc ne_content_encoding_elements[] = {
   E_FIELD(ID_CONTENT_ENCODING_TYPE, TYPE_UINT, struct content_encoding, content_encoding_type),
   E_MASTER(ID_CONTENT_ENCRYPTION, TYPE_MASTER, struct content_encoding, content_encryption),
+  E_MASTER(ID_CONTENT_COMPRESSION, TYPE_MASTER, struct content_encoding, content_compression),
   E_LAST
 };
 
@@ -1281,8 +1300,12 @@ ne_read_block_encryption(nestegg * ctx, struct track_entry const * entry,
   *encoding_type = 0;
   if (entry->content_encodings.content_encoding.head) {
     encoding = entry->content_encodings.content_encoding.head->data;
+    /* MTEngineSDL fix (2026-10-17): ContentEncodingType has a DEFAULT of 0
+       (compression) in the Matroska spec, and mkvmerge omits it when it is
+       0 -- so every header-stripped track it wrote was refused here, block
+       by block, as if the file were corrupt. Absent means 0. */
     if (ne_get_uint(encoding->content_encoding_type, encoding_type) != 0)
-      return -1;
+      *encoding_type = NESTEGG_ENCODING_COMPRESSION;
 
     if (*encoding_type == NESTEGG_ENCODING_ENCRYPTION) {
       /* Metadata states content is encrypted */
@@ -2530,6 +2553,76 @@ nestegg_track_codec_id(nestegg * ctx, unsigned int track)
     return NESTEGG_CODEC_PCM;
 
   return NESTEGG_CODEC_UNKNOWN;
+}
+
+/* MTEngineSDL addition (2026-10-17), not upstream: the raw Matroska CodecID
+   and CodecPrivate of a track, for codecs nestegg_track_codec_id maps to
+   NESTEGG_CODEC_UNKNOWN (A_AC3, A_EAC3, A_MPEG/L2, A_DTS, V_MPEG4/ISO/ASP...)
+   and for telling the three A_PCM variants apart, which that mapping merges.
+   Read-only accessors over elements the parser already stores; no parsing
+   behaviour changes. */
+int
+nestegg_track_codec_string(nestegg * ctx, unsigned int track, char ** codec_id)
+{
+  struct track_entry * entry;
+
+  *codec_id = NULL;
+  entry = ne_find_track_entry(ctx, track);
+  if (!entry)
+    return -1;
+  if (ne_get_string(entry->codec_id, codec_id) != 0)
+    return -1;
+  return 0;
+}
+
+int
+nestegg_track_content_compression(nestegg * ctx, unsigned int track, uint64_t * algo,
+                                  unsigned char ** settings, size_t * length)
+{
+  struct track_entry * entry;
+  struct content_encoding * encoding;
+  struct content_compression * compression;
+  struct ebml_binary bin;
+  uint64_t type = 0;
+
+  *algo = 0;
+  *settings = NULL;
+  *length = 0;
+  entry = ne_find_track_entry(ctx, track);
+  if (!entry)
+    return -1;
+  if (!entry->content_encodings.content_encoding.head)
+    return 1;
+  encoding = entry->content_encodings.content_encoding.head->data;
+  ne_get_uint(encoding->content_encoding_type, &type);   /* absent = 0, compression */
+  if (type != NESTEGG_ENCODING_COMPRESSION || !encoding->content_compression.head)
+    return 1;
+  compression = encoding->content_compression.head->data;
+  ne_get_uint(compression->content_comp_algo, algo);     /* absent = 0, zlib, per spec */
+  if (ne_get_binary(compression->content_comp_settings, &bin) == 0) {
+    *settings = bin.data;
+    *length = bin.length;
+  }
+  return 0;
+}
+
+int
+nestegg_track_codec_private(nestegg * ctx, unsigned int track,
+                            unsigned char ** data, size_t * length)
+{
+  struct track_entry * entry;
+  struct ebml_binary codec_private;
+
+  *data = NULL;
+  *length = 0;
+  entry = ne_find_track_entry(ctx, track);
+  if (!entry)
+    return -1;
+  if (ne_get_binary(entry->codec_private, &codec_private) != 0)
+    return 0;   /* no CodecPrivate element: success, length 0 */
+  *data = codec_private.data;
+  *length = codec_private.length;
+  return 0;
 }
 
 int

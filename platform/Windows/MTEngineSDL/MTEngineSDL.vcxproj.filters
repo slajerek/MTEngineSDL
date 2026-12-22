@@ -990,6 +990,9 @@
     <ClCompile Include="..\..\..\src\Engine\Core\SYS_Startup.cpp">
       <Filter>Source Files\src\Engine\Core</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\..\src\Engine\Core\MT_SettingsMigration.cpp">
+      <Filter>Source Files\src\Engine\Core</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\..\src\Engine\Core\SYS_Threading.cpp">
       <Filter>Source Files\src\Engine\Core</Filter>
     </ClCompile>
@@ -1107,11 +1110,29 @@
     <ClCompile Include="..\..\..\src\Engine\Core\Render\CRenderBackend.cpp">
       <Filter>Source Files\src\Engine\Core\Render</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\..\src\Engine\Tests\CTestStoreVideoFormats.cpp">
+      <Filter>Source Files\src\Engine\Tests</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\..\src\Engine\Tests\CTestProcessSpawner.cpp">
       <Filter>Source Files\src\Engine\Tests</Filter>
     </ClCompile>
     <ClInclude Include="..\..\..\src\Engine\Tests\CTestProcessSpawner.h">
       <Filter>Source Files\src\Engine\Tests</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\src\Engine\Tests\CTestStoreVideoFormats.h">
+      <Filter>Source Files\src\Engine\Tests</Filter>
+    </ClInclude>
+    <ClCompile Include="..\..\..\src\Engine\Tests\CTestFlvLane.cpp">
+      <Filter>Source Files\src\Engine\Tests</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\..\src\Engine\Tests\CTestFlvLane.h">
+      <Filter>Source Files\src\Engine\Tests</Filter>
+    </ClInclude>
+    <ClCompile Include="..\..\..\src\Engine\Video\CVideoSourceFlv.cpp">
+      <Filter>Source Files\src\Engine\Video</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\..\src\Engine\Video\CVideoSourceFlv.h">
+      <Filter>Source Files\src\Engine\Video</Filter>
     </ClInclude>
     <ClCompile Include="..\..\..\src\Engine\Markdown\CMarkdownLiveEditorToolbar.cpp">
       <Filter>Source Files\src\Engine\Markdown</Filter>
@@ -2657,6 +2678,9 @@
       <Filter>Source Files\src\Engine\Core</Filter>
     </ClInclude>
     <ClInclude Include="..\..\..\src\Engine\Core\SYS_Startup.h">
+      <Filter>Source Files\src\Engine\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\src\Engine\Core\MT_SettingsMigration.h">
       <Filter>Source Files\src\Engine\Core</Filter>
     </ClInclude>
     <ClInclude Include="..\..\..\src\Engine\Core\SYS_Types.h">

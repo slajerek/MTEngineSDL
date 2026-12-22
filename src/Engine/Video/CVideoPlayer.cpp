@@ -1,5 +1,6 @@
 #include "CVideoPlayer.h"
 #include "CVideoSourceAvi.h"
+#include "CVideoSourceFlv.h"
 #include "CVideoTransferFunctions.h"
 #include "MT_SrgbCurve.h"   // SrgbExtendedEncode -- one definition, shared with the poster lane
 #include "Core/Render/VID_Main.h"
@@ -95,7 +96,7 @@ IVideoSource *CVideoPlayer::CreateAndOpenSource(const char *filePath, std::strin
 	// FFmpeg is never preferred for a format another tier can open, even when
 	// it is present and would work. That is what makes a private build a valid
 	// test of the store build: the fallback fires only for containers the store
-	// build cannot support anyway (MPEG-PS, and MKV/AVI holding a codec no OS
+	// build cannot support anyway (MKV/AVI holding a codec no OS
 	// decodes), so every format they share takes the IDENTICAL path in both. Invert the order and the
 	// shipped path is exercised by nobody -- silently, with nothing in the build
 	// or the tests noticing.
@@ -143,10 +144,11 @@ IVideoSource *CVideoPlayer::CreateAndOpenSource(const char *filePath, std::strin
 // this source directly in EVERY build, so the OS path is covered meanwhile
 // rather than resting on a routing preference nobody exercises.
 #if MT_HAVE_AVF_SOURCE && !MT_ENABLE_FFMPEG
-	// THE STORE PATH. AVFoundation demuxes and decodes MP4/MOV/M4V/3GP through
-	// codecs Apple licenses, so this carries H.264, HEVC, ProRes, MJPEG and
-	// MPEG-2 -- plus the audio, decoded to LPCM by the OS -- with no licence
-	// question of ours. Tried before FFmpeg deliberately; see the note above.
+	// THE STORE PATH. AVFoundation demuxes and decodes MP4/MOV/M4V/3GP, and
+	// on macOS also MPEG-TS/PS and DV, through codecs Apple licenses, so this
+	// carries H.264, HEVC, ProRes, MJPEG, MPEG-1/2 and DV -- plus the audio
+	// (AAC, AC-3, E-AC-3, MP2...), decoded to LPCM by the OS -- with no
+	// licence question of ours. Tried before FFmpeg deliberately; see the note above.
 	if (MT_OS_VIDEO_SOURCE::CanProbablyOpen(filePath))
 	{
 		src = new MT_OS_VIDEO_SOURCE();
@@ -185,7 +187,7 @@ IVideoSource *CVideoPlayer::CreateAndOpenSource(const char *filePath, std::strin
 	// Deliberately AFTER the OS tier -- on Windows, Media Foundation's own
 	// AVI source may open the file better than this can, and it should get
 	// first refusal. Open() refuses a file whose codecs no OS decoder covers
-	// (DivX 3, Annex-B H.264), which is what lets FFmpeg below still catch it
+	// (DivX 3, H.264 with no parameter sets), which is what lets FFmpeg below still catch it
 	// in a private build.
 	if (src == nullptr && CVideoSourceAvi::CanProbablyOpen(filePath))
 	{
@@ -199,10 +201,31 @@ IVideoSource *CVideoPlayer::CreateAndOpenSource(const char *filePath, std::strin
 		src = nullptr;
 	}
 
+	// THE FLV LANE: Flash video demuxed by us, H.264/AAC/MP3 decoded by the OS.
+	// AFTER the AVI lane on purpose: it also claims .avi, because Flash video
+	// saved under an AVI name is common, and the AVI lane declines a file
+	// without a RIFF header in one read. Open() refuses Sorenson Spark and VP6
+	// by name, which is what lets FFmpeg below still catch them in a private
+	// build.
+	if (src == nullptr && CVideoSourceFlv::CanProbablyOpen(filePath))
+	{
+		src = new CVideoSourceFlv();
+		if (src->Open(filePath))
+			return src;
+		LOGD("CVideoPlayer::CreateAndOpenSource: the FLV lane declined '%s' (%s)",
+			 filePath, src->GetErrorReason().c_str());
+		// The AVI lane's reason is the better one for a real AVI it refused:
+		// "not an FLV file" says nothing about a DivX 3 .avi.
+		if (outErrorReason.empty() || src->GetErrorReason() != "not an FLV file")
+			outErrorReason = src->GetErrorReason();
+		delete src;
+		src = nullptr;
+	}
+
 #if MT_ENABLE_FFMPEG
 	// LAST. Present only in a non-distributed build, and reached only for what
-	// the tiers above could not open -- MPEG-PS, WMV/VC-1, DivX 3, Annex-B
-	// H.264-in-AVI, and any codec the OS declines.
+	// the tiers above could not open -- WMV/VC-1 off Windows, DivX 3, AV1,
+	// VP6, and any codec the OS declines.
 	if (src == nullptr)
 	{
 		src = new CVideoSourceFFmpeg();
@@ -210,6 +233,24 @@ IVideoSource *CVideoPlayer::CreateAndOpenSource(const char *filePath, std::strin
 			return src;
 		outErrorReason = src->GetErrorReason();
 		delete src;
+		src = nullptr;
+	}
+#endif
+
+#if MT_HAVE_AVF_SOURCE && MT_ENABLE_FFMPEG
+	// THE OS TIER AS A LAST RESORT where FFmpeg exists (2026-10-17). It is not
+	// tried first there (see the note above the store path), but a file FFmpeg
+	// refused is one nothing else here will play -- in the public tier, whose
+	// FFmpeg has only the commercial demuxer set, that is every .dv. Reached
+	// only after every other tier said no, so it changes nothing that played.
+	if (src == nullptr && MT_OS_VIDEO_SOURCE::CanProbablyOpen(filePath))
+	{
+		src = new MT_OS_VIDEO_SOURCE();
+		if (src->Open(filePath))
+			return src;
+		LOGD("CVideoPlayer::CreateAndOpenSource: the OS source also declined '%s' (%s)",
+			 filePath, src->GetErrorReason().c_str());
+		delete src;   // FFmpeg's reason stays: it is the more specific one
 		src = nullptr;
 	}
 #endif
@@ -222,9 +263,16 @@ IVideoSource *CVideoPlayer::CreateAndOpenSource(const char *filePath, std::strin
 		// user reads, and it says which formats DO work rather than only what
 		// failed -- a bare "unsupported" leaves someone with a folder of .mkv
 		// no idea whether the app or the file is at fault.
+		// What "this edition plays" is depends on the OS: Linux has no OS
+		// media API, so without FFmpeg only the WebM lane's own decoders run.
 		outErrorReason = std::string(IVideoSource::kVideoErrorTokenEditionUnsupported) +
-						 "This edition plays MP4, MOV and WebM. This file's container "
-						 "(or the codec inside it) is not one the operating system can open.";
+#if MT_HAVE_AVF_SOURCE
+						 "This edition plays MP4, MOV, MKV, WebM, AVI, FLV and MPEG video. "
+#else
+						 "This edition plays VP8/VP9 WebM video. "
+#endif
+						 "This file's container (or the codec inside it) is not one the "
+						 "operating system can open.";
 #else
 		outErrorReason = "video playback is not compiled into this build";
 #endif
@@ -462,11 +510,40 @@ void CVideoPlayer::Play()
 		return;
 	}
 
-	// Record wall-clock start time for A/V sync (clock triplet: under `mutex`).
+	// Re-base the clock for A/V sync (clock triplet: under `mutex`).
+	//
+	// Two clocks share playbackStartOffset (see Update()): the wall clock reads
+	// offset + (wall - playbackStartWallTime), the audio clock reads
+	// offset + audioPos, where audioPos is audio consumed since the channel's
+	// last Reset() -- NOT since this Play(). So once an audio epoch is running
+	// the offset is that epoch's base and must be left alone: rewriting it to
+	// currentTime (as this did until 2026-12-03) counted the epoch's audio
+	// twice, and every resume after a pause leapt ahead by the whole time
+	// played so far -- then ran fast-forward while the frames caught up. The
+	// paused channel consumed nothing (SetPaused below), so offset + audioPos
+	// still equals currentTime here. Only the wall anchor and the stall
+	// detector move: the pause itself must not read as a consumption stall.
 	mutex->Lock();
-	playbackStartWallTime = GetWallTime();
-	playbackStartOffset = currentTime;
+	{
+		const double wallNow = GetWallTime();
+		playbackStartWallTime = wallNow;
+		const double audioPos = (hasAudio && audioChannel) ? audioChannel->GetPlaybackPosition() : 0.0;
+		if (audioPos > 0.001)
+		{
+			audioClockLastPos = audioPos;
+			audioClockLastAdvanceWall = wallNow;
+			if (audioClockFreeRunWall >= 0.0)
+				audioClockFreeRunWall = wallNow;   // keep free-running, from now
+		}
+		else
+		{
+			playbackStartOffset = currentTime;
+		}
+	}
 	mutex->Unlock();
+
+	if (audioChannel)
+		audioChannel->SetPaused(false);
 
 	// Fire-and-forget command: flip the (atomic) state and wake the decode
 	// thread. The store happens UNDER cmdMutex so it cannot slip in between the
@@ -488,6 +565,10 @@ void CVideoPlayer::Pause()
 		if (state == EVideoPlayerState::Playing)
 		{
 			state = EVideoPlayerState::Paused;
+			// Stop the mixer draining the ring: the audio stops with the
+			// picture, and the A/V clock holds still (see Play()).
+			if (audioChannel)
+				audioChannel->SetPaused(true);
 		}
 	}
 	// Notify so the decode thread re-evaluates its predicate promptly (it will
@@ -1333,6 +1414,18 @@ void CVideoPlayer::DisplayFrame(uint32_t frameIdx)
 	// SeekPausedAndDecodeFrame(), whose frame must not then be delivered a second
 	// time by the next Update().
 	lastDisplayedGeneration = displayFrame.generation;
+
+	// RG-2: an RGBA frame is display-ready, so its source must report no
+	// rotation (neither display path rotates it). A source that reports one
+	// anyway would leave GetDisplayWidth()/GetDisplayHeight() swapped against
+	// the texture and the CPU buffer -- force 0, once per clip (Open() reloads
+	// it from SVideoInfo).
+	if (displayFrame.pixelFormat == EVideoPixelFormat::RGBA && rotationDegrees != 0)
+	{
+		LOGError("CVideoPlayer::DisplayFrame: RGBA source reports rotationDegrees=%d; RGBA frames are "
+				 "display-ready and never rotated -- forcing 0", rotationDegrees);
+		rotationDegrees = 0;
+	}
 
 	// Update video dimensions from frame
 	if (displayFrame.width != videoWidth || displayFrame.height != videoHeight)
@@ -2447,8 +2540,18 @@ void CVideoPlayer::StoreDecodedFrame(const SDecodedVideoFrame &decoded)
 	int imgWidth = decoded.width;
 	int imgHeight = decoded.height;
 
-	// Guard against mid-stream resolution changes exceeding allocated buffer
-	if (imgWidth > frame.allocWidth || imgHeight > frame.allocHeight)
+	// Guard against mid-stream resolution changes exceeding allocated buffer.
+	// RG-2: an RGBA frame is one packed plane whose buffer grows on demand
+	// below (EnsurePlaneCapacity), so for it the Open()-time guard is on the
+	// PIXEL COUNT, not per axis: a display-ready source that turns its frames
+	// a quarter (an orientation change while playing) swaps width and height
+	// at the same size and must not be dropped. A frame that grows is still
+	// refused, exactly as before.
+	const bool rgbaFrame = (decoded.pixelFormat == EVideoPixelFormat::RGBA);
+	const bool overAlloc = rgbaFrame
+		? ((long long)imgWidth * imgHeight > (long long)frame.allocWidth * frame.allocHeight)
+		: (imgWidth > frame.allocWidth || imgHeight > frame.allocHeight);
+	if (overAlloc)
 	{
 		LOGWarning("CVideoPlayer::StoreDecodedFrame: resolution changed to %dx%d (allocated %dx%d), dropping frame",
 				   imgWidth, imgHeight, frame.allocWidth, frame.allocHeight);
@@ -2466,12 +2569,29 @@ void CVideoPlayer::StoreDecodedFrame(const SDecodedVideoFrame &decoded)
 	const bool is422 = (decoded.pixelFormat == EVideoPixelFormat::YUV422P ||
 						decoded.pixelFormat == EVideoPixelFormat::YUV422P10);
 	const bool isNV12 = (decoded.pixelFormat == EVideoPixelFormat::NV12);
+	// RG-2: a display-ready RGBA frame (an app-side source, e.g. an animated
+	// GIF). One packed plane, 4 bytes per pixel, carried in yPlane -- no
+	// chroma, no separate alpha plane. Nothing downstream converts it: the
+	// readers below and in RenderFrameToRGBATexture()/
+	// ConvertYUV420ToRGBASampled() branch on pixelFormat == RGBA.
+	const bool isRGBA = (decoded.pixelFormat == EVideoPixelFormat::RGBA);
 	const int bytesPerSample = is10Bit ? 2 : 1;
 	const int uvWidth = (imgWidth + 1) / 2;
 	const int uvHeight = is422 ? imgHeight : (imgHeight + 1) / 2;
 
-	// Copy Y plane (packed: dst stride == imgWidth * bytesPerSample, no padding)
-	int yDstStride = imgWidth * bytesPerSample;
+	if (decoded.plane[0] == nullptr || (!isRGBA && decoded.plane[1] == nullptr) ||
+		(!isRGBA && !isNV12 && decoded.plane[2] == nullptr))
+	{
+		LOGError("CVideoPlayer::StoreDecodedFrame: frame (format %d) is missing a plane, dropping it",
+				 (int)decoded.pixelFormat);
+		frame.stateWord.store(DecodedFrame::SLOT_EMPTY, std::memory_order_release);
+		return;
+	}
+
+	// Copy Y plane (packed: dst stride == imgWidth * bytesPerSample, no padding).
+	// For RGBA this IS the frame: imgWidth * 4 bytes per row, the source's
+	// stride[0] padding dropped.
+	int yDstStride = imgWidth * (isRGBA ? 4 : bytesPerSample);
 	EnsurePlaneCapacity(frame.yPlane, frame.yCapacity, yDstStride * imgHeight);
 	{
 		int ySrcStride = decoded.stride[0];
@@ -2483,7 +2603,14 @@ void CVideoPlayer::StoreDecodedFrame(const SDecodedVideoFrame &decoded)
 		}
 	}
 
-	if (isNV12)
+	if (isRGBA)
+	{
+		// No chroma planes. uPlane/vPlane keep whatever buffers they hold
+		// (they are only capacity here); a zero stride marks them unused.
+		frame.uStride = 0;
+		frame.vStride = 0;
+	}
+	else if (isNV12)
 	{
 		// Single interleaved U,V plane (8-bit only; FFmpeg's NV12 has no
 		// 10-bit variant we map here). uPlane holds the interleaved pairs;
@@ -2558,7 +2685,10 @@ void CVideoPlayer::StoreDecodedFrame(const SDecodedVideoFrame &decoded)
 	frame.width = imgWidth;
 	frame.height = imgHeight;
 	frame.pts = decoded.pts;
-	frame.hasAlpha = frameHasAlpha;
+	// An RGBA frame carries its alpha in the packed pixels; hasAlpha says
+	// whether the SOURCE declared it meaningful (SVideoInfo::hasAlpha,
+	// mirrored into `hasAlpha` at Open()).
+	frame.hasAlpha = isRGBA ? hasAlpha : frameHasAlpha;
 	frame.pixelFormat = decoded.pixelFormat;
 	frame.bytesPerSample = bytesPerSample;
 	frame.chromaFullHeight = is422;
@@ -2613,6 +2743,21 @@ void CVideoPlayer::UploadYUVToGPU(DecodedFrame &frame)
 	CRenderBackend *backend = VID_GetRenderBackend();
 	if (backend == NULL) return;
 
+	// RG-2: the legacy direct plane draw (GetYTexture()/GetUTexture()/...,
+	// CGuiViewVideoPlayer) is YUV-only by construction -- an RGBA frame has
+	// no chroma planes to upload. It is not uploaded here; an RGBA source is
+	// consumed through SetOutputRGBATexture(true) or the CPU readback.
+	if (frame.pixelFormat == EVideoPixelFormat::RGBA)
+	{
+		if (!loggedLegacyRgbaSkip)
+		{
+			LOGWarning("CVideoPlayer::UploadYUVToGPU: RGBA frames are not drawn by the legacy plane path; "
+					 "enable SetOutputRGBATexture(true) to display this source");
+			loggedLegacyRgbaSkip = true;
+		}
+		return;
+	}
+
 	int uvWidth = (frame.width + 1) / 2;
 	int uvHeight = (frame.height + 1) / 2;
 
@@ -2641,7 +2786,122 @@ void CVideoPlayer::DestroyGPUTextures()
 // ============================================================================
 void *CVideoPlayer::GetRGBATexture() const
 {
+	// RG-2: while the displayed frame is an RGBA one, the texture it was
+	// uploaded into IS the output -- no converter pass, no render target.
+	if (rgbaFrameShown && rgbaFrameTexShown >= 0)
+		return rgbaFrameTex[rgbaFrameTexShown];
 	return rgbaTarget ? rgbaTarget->GetTexture() : NULL;
+}
+
+// ============================================================================
+// RG-2: RGBA frames -- upload, no conversion
+// ============================================================================
+// The frame is already display-ready (colour-transformed by its source), so
+// it gets no YUV matrix, no LUT, no rotation and no HDR pass: it is uploaded
+// as-is into a player-owned RGBA8 texture and that texture is what
+// GetRGBATexture() hands out.
+//
+// THREE textures rotate. The handed-out texture is sampled by ImGui draw
+// lists recorded this frame and by up to kFramesInFlight submitted GPU frames;
+// a Metal replaceRegion into a texture one of them still reads is a race, not
+// an ordered upload. Uploading into the texture NOT shown last (and not the
+// one before it) keeps every upload off the frames that can still be in use.
+// For the same reason every one of them is released LATE
+// (DeletePlaneTextureLate), never immediately.
+void CVideoPlayer::UploadRGBAFrameToTexture(DecodedFrame &frame)
+{
+	CRenderBackend *backend = VID_GetRenderBackend();
+	if (backend == NULL || frame.width <= 0 || frame.height <= 0 || frame.yPlane == nullptr)
+		return;
+
+	if (frame.width != rgbaFrameTexWidth || frame.height != rgbaFrameTexHeight)
+	{
+		DestroyRGBAFrameTextures();
+		rgbaFrameTexWidth = frame.width;
+		rgbaFrameTexHeight = frame.height;
+	}
+
+	// Advance only across RENDER frames. A second RGBA upload in the same
+	// render frame (SeekPausedAndDecodeFrame() on the caller plus Update(),
+	// a paused step burst) re-uploads into the texture this frame already
+	// uses: advancing would land in the one frame N-1 showed, which may still
+	// be in flight on the GPU. Nothing recorded this frame has been submitted
+	// yet, so overwriting it shows the newest picture and races nothing.
+	const u64 nowFrame = VID_GetCurrentFrameNumber();
+	const int idx = (rgbaFrameTexShown >= 0 && nowFrame == rgbaFrameTexUploadFrame)
+		? rgbaFrameTexShown
+		: (rgbaFrameTexShown + 1) % kRgbaFrameTextures;
+	if (rgbaFrameTex[idx] == NULL)
+	{
+		rgbaFrameTex[idx] = backend->CreatePlaneTexture(frame.width, frame.height, 4, 1);
+		if (rgbaFrameTex[idx] == NULL)
+		{
+			LOGError("CVideoPlayer::UploadRGBAFrameToTexture: RGBA8 texture allocation failed at %dx%d",
+					 frame.width, frame.height);
+			return;
+		}
+		if (rgbaFrameNearest)
+			backend->SetPlaneTextureNearest(rgbaFrameTex[idx], true);
+	}
+
+	backend->UpdatePlaneTexture(rgbaFrameTex[idx], frame.yPlane, frame.width, frame.height, frame.yStride);
+	rgbaFrameTexShown = idx;
+	rgbaFrameTexUploadFrame = nowFrame;
+	rgbaFrameShown = true;
+	rgbaOutputLayout = ERgbaOutputLayout::RGBA;
+}
+
+void CVideoPlayer::SetRGBAFrameNearest(bool nearest)
+{
+	if (nearest == rgbaFrameNearest)
+		return;
+	rgbaFrameNearest = nearest;
+	CRenderBackend *backend = VID_GetRenderBackend();
+	if (backend == NULL)
+		return;
+	for (int i = 0; i < kRgbaFrameTextures; i++)
+		if (rgbaFrameTex[i] != NULL)
+			backend->SetPlaneTextureNearest(rgbaFrameTex[i], nearest);
+	ApplyRGBATargetFilter();
+}
+
+// The YUV converter's render target follows SetRGBAFrameNearest() too. Only
+// per-texture-filter backends (OpenGL) act on SetPlaneTextureNearest; there
+// the target is created GL_LINEAR (CGLRenderTarget), so without this a
+// non-linear adapter still showed ordinary video smoothed.
+void CVideoPlayer::ApplyRGBATargetFilter()
+{
+	CRenderBackend *backend = VID_GetRenderBackend();
+	void *tex = rgbaTarget ? rgbaTarget->GetTexture() : NULL;
+	if (backend == NULL || tex == NULL)
+		return;
+	const int w = rgbaTarget->GetWidth(), h = rgbaTarget->GetHeight();
+	const int fmt = (int)rgbaTarget->GetFormat();
+	if (tex == rgbaTargetFilterTex && w == rgbaTargetFilterW && h == rgbaTargetFilterH
+		&& fmt == rgbaTargetFilterFmt && rgbaFrameNearest == rgbaTargetFilterNearest)
+		return;
+	backend->SetPlaneTextureNearest(tex, rgbaFrameNearest);
+	rgbaTargetFilterTex = tex;
+	rgbaTargetFilterW = w;
+	rgbaTargetFilterH = h;
+	rgbaTargetFilterFmt = fmt;
+	rgbaTargetFilterNearest = rgbaFrameNearest;
+}
+
+void CVideoPlayer::DestroyRGBAFrameTextures()
+{
+	CRenderBackend *backend = VID_GetRenderBackend();
+	for (int i = 0; i < kRgbaFrameTextures; i++)
+	{
+		if (rgbaFrameTex[i] != NULL && backend != NULL)
+			backend->DeletePlaneTextureLate(rgbaFrameTex[i]);
+		rgbaFrameTex[i] = NULL;
+	}
+	rgbaFrameTexShown = -1;
+	rgbaFrameTexUploadFrame = 0;
+	rgbaFrameShown = false;
+	rgbaFrameTexWidth = 0;
+	rgbaFrameTexHeight = 0;
 }
 
 void CVideoPlayer::RenderFrameToRGBATexture(DecodedFrame &frame)
@@ -2651,6 +2911,17 @@ void CVideoPlayer::RenderFrameToRGBATexture(DecodedFrame &frame)
 	// too. The remaining guards are on the LEGACY GL-only paths below.
 	if (frame.width <= 0 || frame.height <= 0)
 		return;
+
+	// RG-2: an RGBA frame never reaches the converter.
+	if (frame.pixelFormat == EVideoPixelFormat::RGBA)
+	{
+		UploadRGBAFrameToTexture(frame);
+		return;
+	}
+	// A YUV frame: GetRGBATexture() is the converter's target again (set
+	// before any early return below, so a failed render never leaves an
+	// RGBA frame's texture standing in for this frame).
+	rgbaFrameShown = false;
 
 	if (!rgbaShader)
 	{
@@ -2679,8 +2950,12 @@ void CVideoPlayer::RenderFrameToRGBATexture(DecodedFrame &frame)
 	// resolution change" contract, generalized to also cover format changes
 	// (a mid-stream pixel-format change is unlikely but StoreDecodedFrame
 	// makes no promise it can't happen).
+	// rgbaOutputLayout: the explicit RGBA mode (RG-2) -- the first YUV frame
+	// after RGBA ones re-creates the planes rather than trusting a key the
+	// RGBA path never wrote.
 	bool needsRecreate = (rgbaTexWidth != frame.width || rgbaTexHeight != frame.height ||
 						  rgbaTexMode != mode || rgbaTexHasAlpha != frame.hasAlpha ||
+						  rgbaOutputLayout != ERgbaOutputLayout::YUV ||
 						  rgbaTexY == NULL);
 	if (needsRecreate)
 	{
@@ -2715,6 +2990,7 @@ void CVideoPlayer::RenderFrameToRGBATexture(DecodedFrame &frame)
 		rgbaTexHeight = frame.height;
 		rgbaTexMode = mode;
 		rgbaTexHasAlpha = frame.hasAlpha;
+		rgbaOutputLayout = ERgbaOutputLayout::YUV;
 	}
 
 	// Upload plane data. frame.yStride/uStride/vStride are byte strides
@@ -2807,6 +3083,7 @@ void CVideoPlayer::RenderFrameToRGBATexture(DecodedFrame &frame)
 			return;
 		}
 	}
+	ApplyRGBATargetFilter();
 
 	rgbaShader->RenderToTarget(mode,
 							   (void *)(uintptr_t)rgbaTexY, (void *)(uintptr_t)rgbaTexU,
@@ -2845,6 +3122,8 @@ ERenderTextureFormat CVideoPlayer::GetRGBATextureFormat() const
 	// created -- the backend may have refused float, or the gate may have been
 	// resolved before the first frame -- and the consumer needs the truth about
 	// the texture it is being handed, not the intent behind it.
+	if (rgbaFrameShown)
+		return RENDER_TEXTURE_RGBA8;   // RG-2: an RGBA frame texture is always RGBA8
 	return rgbaTarget ? rgbaTarget->GetFormat() : RENDER_TEXTURE_RGBA8;
 }
 
@@ -2886,7 +3165,10 @@ void CVideoPlayer::SetColorLut3D(const u16 *rgba16, int edge)
 	// Paused repaint: make the change visible without user input (the
 	// FPV-parity event is dragging the window to a differently-profiled
 	// monitor while a clip sits paused).
-	if (displaySnapshotValid)
+	// An RGBA frame is display-ready and never sampled through the LUT, so
+	// there is nothing to repaint -- and re-uploading it would rotate the
+	// frame textures for no new picture.
+	if (displaySnapshotValid && displaySnapshot.pixelFormat != EVideoPixelFormat::RGBA)
 		RenderFrameToRGBATexture(displaySnapshot);
 }
 
@@ -2930,9 +3212,11 @@ u8 *CVideoPlayer::GetCurrentFrameRGBA()
 		rgbaBufferSize = requiredSize;
 	}
 
-	ConvertYUV420ToRGBA(frame, rgbaBuffer);
+	ConvertYUV420ToRGBA(frame, rgbaBuffer);   // an RGBA frame is copied, not converted
 
-	if (rotationDegrees == 0)
+	// RG-2: an RGBA frame is display-ready -- no rotation, exactly as the GPU
+	// path (UploadRGBAFrameToTexture) applies none.
+	if (rotationDegrees == 0 || frame.pixelFormat == EVideoPixelFormat::RGBA)
 		return rgbaBuffer;
 
 	// Rotate into a second scratch buffer sized for the (possibly swapped)
@@ -3018,6 +3302,26 @@ void CVideoPlayer::ConvertYUV420ToRGBA(const DecodedFrame &frame, u8 *outRGBA)
 void CVideoPlayer::ConvertYUV420ToRGBASampled(const DecodedFrame &frame, u8 *outRGBA,
                                               int stepX, int stepY, int outW, int outH)
 {
+	// RG-2: an RGBA frame is already the output -- copy (step 1) or decimate
+	// the packed pixels at (i*stepX, j*stepY). No matrix, no chroma planes
+	// (which an RGBA frame does not have).
+	if (frame.pixelFormat == EVideoPixelFormat::RGBA)
+	{
+		for (int j = 0; j < outH; j++)
+		{
+			const u8 *srcRow = frame.yPlane + (size_t)(j * stepY) * (size_t)frame.yStride;
+			u8 *dst = outRGBA + (size_t)j * (size_t)outW * 4;
+			if (stepX == 1)
+			{
+				memcpy(dst, srcRow, (size_t)outW * 4);
+				continue;
+			}
+			for (int i = 0; i < outW; i++)
+				memcpy(dst + (size_t)i * 4, srcRow + (size_t)(i * stepX) * 4, 4);
+		}
+		return;
+	}
+
 	// Select color matrix coefficients from the NORMALIZED color space value
 	// (VPX_CS_* convention: 1 = BT.601, 2 = BT.709, 5 = BT.2020 ncl). CM-E:
 	// kept in step with CVideoYUVShader's matrix branches -- this converter
@@ -3336,11 +3640,15 @@ void CVideoPlayer::FreeResources()
 	// itself is left alone (like enableGPUUpload, it's a mode the caller set
 	// before Open() and expects to persist across Close()/Open() cycles).
 	DestroyRGBATextures();
+	DestroyRGBAFrameTextures();   // RG-2: late-released, see UploadRGBAFrameToTexture()
+	rgbaOutputLayout = ERgbaOutputLayout::None;
+	loggedLegacyRgbaSkip = false;
 	if (rgbaTarget)
 	{
 		rgbaTarget->Destroy();
 		delete rgbaTarget;
 		rgbaTarget = nullptr;
+		rgbaTargetFilterTex = nullptr;
 	}
 	if (rgbaShader)
 	{

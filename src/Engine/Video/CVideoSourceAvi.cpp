@@ -213,15 +213,43 @@ bool CVideoSourceAvi::Open(const char *filePath)
 		}
 	}
 
+	// H.264 IN AVI IS USUALLY ANNEX-B, with the SPS/PPS inline in the first
+	// keyframe and no avcC anywhere (or an Annex-B blob where the avcC would
+	// be). Build the avcC from what is inline -- the bytes are the same, only
+	// the framing differs -- so the OS decoders can take it (2026-10-17;
+	// before this the lane refused every such file by name).
+	if (videoCodec == EMediaCodecId::H264 &&
+		(videoCodecConfig.empty() || MT_AnnexB::IsAnnexB(videoCodecConfig.data(), videoCodecConfig.size())))
+	{
+		std::vector<u8> scan = videoCodecConfig;
+		std::vector<u8> firstChunk;
+		if (PeekFirstVideoChunk(firstChunk))
+			scan.insert(scan.end(), firstChunk.begin(), firstChunk.end());
+		std::vector<u8> avcC;
+		if (MT_AnnexB::BuildAvcCFromAnnexB(scan.data(), scan.size(), avcC))
+		{
+			videoCodecConfig.swap(avcC);
+			annexBInput = true;
+			LOGD("CVideoSourceAvi: built a %zu-byte avcC from in-band Annex-B parameter sets",
+				 videoCodecConfig.size());
+		}
+	}
+
 	if (!InitVideoDecoder())
 	{
 		// InitVideoDecoder names the codec, which is the whole point for DIV3
-		// and for Annex-B H.264.
+		// and for Annex-B H.264 without parameter sets.
 		return FailOpen(errorReason);
 	}
 
 	if (audioStreamId >= 0 && !InitAudioDecoder())
 	{
+#if MT_ENABLE_FFMPEG
+		// Where FFmpeg is linked it decodes this audio, and this lane -- ahead
+		// of it in the player's chain -- must not keep a file it can only
+		// play mute (the store build's answer, below, is not this one's).
+		return FailOpen("this lane cannot decode the AVI's audio (" + info.audioCodecName + "); FFmpeg can");
+#endif
 		// Silent video beats no video. The picture is what the user asked for.
 		LOGWarning("CVideoSourceAvi: audio stream present but not decodable here; continuing silent");
 		audioStreamId = -1;
@@ -527,6 +555,10 @@ bool CVideoSourceAvi::InitVideoDecoder()
 		}
 		initData = annexBParameterSets.data();
 		initSize = (int)annexBParameterSets.size();
+		// The chunks are ALREADY Annex-B when the avcC was built from them:
+		// nothing to convert, the decoder gets the file's own bytes.
+		if (annexBInput)
+			wantsAnnexB = false;
 	}
 	else
 	{
@@ -534,6 +566,8 @@ bool CVideoSourceAvi::InitVideoDecoder()
 		// applies to them whatever the decoder says it prefers.
 		if (videoCodec != EMediaCodecId::H264)
 			wantsAnnexB = false;
+		// An avcC decoder fed an Annex-B file: re-frame every chunk.
+		annexBToLengthPrefixed = (videoCodec == EMediaCodecId::H264 && annexBInput);
 	}
 
 	if (!packetDecoder->Init(initData, initSize, info.width, info.height, 2))
@@ -635,6 +669,29 @@ bool CVideoSourceAvi::ReadNextVideoChunk(std::vector<u8> &out, bool &keyframe, d
 
 bool CVideoSourceAvi::ReadVideoFrame(SDecodedVideoFrame &out)
 {
+	for (;;)
+	{
+		if (!ReadVideoFrameRaw(out))
+			return false;
+		// PRECISE SEEK: frames before the target were decoded only so the
+		// target could be. Half a frame of tolerance absorbs the rounding of
+		// frame-number timestamps.
+		if (skipUntilPts >= 0.0 && out.pts < skipUntilPts - 0.5 * videoFrameDuration)
+		{
+			if (abortPredicate && abortPredicate())
+			{
+				errorReason.clear();
+				return false;
+			}
+			continue;
+		}
+		skipUntilPts = -1.0;
+		return true;
+	}
+}
+
+bool CVideoSourceAvi::ReadVideoFrameRaw(SDecodedVideoFrame &out)
+{
 	if (!packetDecoder)
 		return false;
 
@@ -657,6 +714,13 @@ bool CVideoSourceAvi::ReadVideoFrame(SDecodedVideoFrame &out)
 		if (wantsAnnexB)
 		{
 			if (!MT_AnnexB::ConvertPacket(chunk.data(), chunk.size(), nalLengthSize, annexBScratch))
+				continue;
+			feed = annexBScratch.data();
+			feedSize = (int)annexBScratch.size();
+		}
+		else if (annexBToLengthPrefixed)
+		{
+			if (!MT_AnnexB::AnnexBToLengthPrefixed(chunk.data(), chunk.size(), annexBScratch))
 				continue;
 			feed = annexBScratch.data();
 			feedSize = (int)annexBScratch.size();
@@ -723,11 +787,22 @@ void CVideoSourceAvi::DecodeAudioChunk(const u8 *data, size_t size)
 
 bool CVideoSourceAvi::ReadAudio(SDecodedAudio &out)
 {
-	if (pendingAudio.empty())
-		return false;
-	out = std::move(pendingAudio.front());
-	pendingAudio.pop_front();
-	return true;
+	while (!pendingAudio.empty())
+	{
+		out = std::move(pendingAudio.front());
+		pendingAudio.pop_front();
+		// After a precise seek, audio that ENDS before the target belongs to
+		// the stretch decoded only to reach it.
+		if (audioSkipUntilPts >= 0.0 && out.channels > 0 && out.sampleRate > 0)
+		{
+			const double dur = (double)out.pcm.size() / (double)out.channels / (double)out.sampleRate;
+			if (out.pts + dur <= audioSkipUntilPts)
+				continue;
+		}
+		audioSkipUntilPts = -1.0;
+		return true;
+	}
+	return false;
 }
 
 // ============================================================================
@@ -738,6 +813,10 @@ bool CVideoSourceAvi::Seek(double seconds)
 	if (!file || videoFrameDuration <= 0.0)
 		return false;
 	if (seconds < 0.0) seconds = 0.0;
+	// A target at or past the last frame means the last frame: skipping
+	// toward a time no frame has would run off the end and show nothing.
+	if (info.duration > videoFrameDuration && seconds > info.duration - videoFrameDuration)
+		seconds = info.duration - videoFrameDuration;
 
 	// No index means no keyframe table, and starting a decode from an
 	// arbitrary inter-frame produces garbage. Rewinding to the head is the
@@ -768,6 +847,11 @@ bool CVideoSourceAvi::Seek(double seconds)
 	audioFramesEmitted = (u64)((double)nextVideoFrameNumber * videoFrameDuration *
 							   (double)audioSampleRate);
 	errorReason.clear();
+	// Precise: decode forward from the keyframe, dropping what precedes the
+	// target. An unindexed file rewinds to the head and walks the same way.
+	const double landed = (double)nextVideoFrameNumber * videoFrameDuration;
+	skipUntilPts = (seconds > landed + 0.5 * videoFrameDuration) ? seconds : -1.0;
+	audioSkipUntilPts = skipUntilPts;
 	return true;
 }
 
@@ -807,6 +891,10 @@ void CVideoSourceAvi::Close()
 	audioFramesEmitted = 0;
 	nalLengthSize = 4;
 	wantsAnnexB = false;
+	annexBInput = false;
+	annexBToLengthPrefixed = false;
+	skipUntilPts = -1.0;
+	audioSkipUntilPts = -1.0;
 	info = SVideoInfo();
 	errorReason.clear();
 }

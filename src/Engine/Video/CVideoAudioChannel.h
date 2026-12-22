@@ -53,6 +53,18 @@ public:
 	void SetSeekPending(bool p) { seekPending.store(p, std::memory_order_release); }
 	bool IsSeekPending() const { return seekPending.load(std::memory_order_acquire); }
 
+	// --- Paused gate --------------------------------------------------------
+	// Raised by CVideoPlayer::Pause(), dropped by CVideoPlayer::Play(). Unlike
+	// the muted/seek-pending gates, a paused channel CONSUMES NOTHING: the ring
+	// keeps the PCM the decode thread pumped ahead, and GetPlaybackPosition() --
+	// the A/V clock -- stands still for as long as the player is paused. Were
+	// the mixer allowed to drain the ring through a pause, the buffered audio
+	// would play on after the picture stopped, and the clock would come back
+	// from the pause that much ahead of the picture (2026-12-03: resume ran
+	// fast-forward until the frames caught up).
+	void SetPaused(bool p) { paused.store(p, std::memory_order_release); }
+	bool IsPaused() const { return paused.load(std::memory_order_acquire); }
+
 	// Playback position for A/V sync (seconds): audio CONSUMED since the last
 	// Reset(). Derived from the ring counters (readPos - epochBase), not from a
 	// separate tally -- see the epochBase note below. FROZEN public contract.
@@ -221,6 +233,10 @@ private:
 	// writers are the render thread (submit) and the decode thread (service),
 	// both serialized under CVideoPlayer::cmdMutex.
 	std::atomic<bool> seekPending{false};
+
+	// Paused gate (see SetPaused). Mixer-thread READS only; written by the
+	// render thread from CVideoPlayer::Pause()/Play().
+	std::atomic<bool> paused{false};
 
 	// TEST-ONLY payload for SetDebugMixInPreCasHook() above (guarded there by
 	// MT_TEST_STAT_COUNTER). Null in production. UNCONDITIONAL on purpose,

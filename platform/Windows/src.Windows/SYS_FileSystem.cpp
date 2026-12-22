@@ -13,6 +13,7 @@
 #endif
 
 #include "SYS_FileSystem.h"
+#include "MT_SettingsMigration.h"
 #include "SYS_Startup.h"
 #ifndef WIN32
 #include "TargetConditionals.h"
@@ -244,8 +245,10 @@ static std::string SYS_WinGetSettingsDirOverride()
 	std::string path(v);
 	if (path.back() != '\\' && path.back() != '/')
 		path += "\\";
-	if (!SYS_WinPathExistsUtf8(path))
-		SYS_WinCreateDirectoryUtf8(path);
+	std::error_code ec;
+	std::filesystem::create_directories(std::filesystem::u8path(path), ec);
+	if (ec)
+		LOGError("failed to create MT_SETTINGS_DIR: %s (%d)", path.c_str(), ec.value());
 	return path;
 }
 
@@ -366,6 +369,13 @@ void SYS_InitFileSystem()
 					}
 				}
 			}
+		}
+		if (settingsOverride.empty())
+		{
+			std::filesystem::path resolved = MT_ResolveSettingsDirectory(
+				std::filesystem::u8path(settingsPath));
+			auto resolvedUtf8 = resolved.u8string();
+			settingsPath.assign(resolvedUtf8.begin(), resolvedUtf8.end());
 		}
 		SYS_AssignGlobalPath(&gPathToSettings, &gCPathToSettings,
 			&gUTFPathToSettings, settingsPath);

@@ -30,7 +30,8 @@ void CAudioDecoderCompressedMF::Teardown()
 	carry.clear();
 }
 
-bool CAudioDecoderCompressedMF::Init(EMediaCodecId codec, u32 sampleRate, int channels)
+bool CAudioDecoderCompressedMF::Init(EMediaCodecId codec, u32 sampleRate, int channels,
+									 const u8 *config, size_t configSize)
 {
 	Teardown();
 	errorReason.clear();
@@ -42,6 +43,12 @@ bool CAudioDecoderCompressedMF::Init(EMediaCodecId codec, u32 sampleRate, int ch
 		case EMediaCodecId::MP3: subtype = MFAudioFormat_MP3; break;
 		case EMediaCodecId::MP2: subtype = MFAudioFormat_MPEG; break;
 		case EMediaCodecId::AC3: subtype = MFAudioFormat_Dolby_AC3; break;
+		// UNVERIFIED on Windows: the Dolby decoder MFT that ships with
+		// Windows takes both; the Windows probe checks it is enumerable.
+		case EMediaCodecId::EAC3: subtype = MFAudioFormat_Dolby_DDPlus; break;
+		// Windows 10+ ships a FLAC decoder MFT. UNVERIFIED, like the rest of
+		// this file's additions: see the user-data candidates below.
+		case EMediaCodecId::FLAC: subtype = MFAudioFormat_FLAC; break;
 		default:
 			errorReason = "CAudioDecoderCompressedMF: unsupported codec";
 			return false;
@@ -55,42 +62,95 @@ bool CAudioDecoderCompressedMF::Init(EMediaCodecId codec, u32 sampleRate, int ch
 	EnsureComInitializedForThisThread();
 	EnsureMFStarted();
 
-	// ENUMERATED, NOT A FIXED CLSID. There is no single documented CLSID for
-	// "the MP3 decoder" the way CLSID_CMSAACDecMFT names the AAC one, and
-	// enumerating also answers honestly on an edition where the decoder is
-	// absent instead of failing later with a confusing error.
-	MFT_REGISTER_TYPE_INFO inInfo = { MFMediaType_Audio, subtype };
-	IMFActivate **activates = nullptr;
-	UINT32 count = 0;
-	HRESULT hr = MFTEnumEx(MFT_CATEGORY_AUDIO_DECODER, MFT_ENUM_FLAG_SYNCMFT,
-						   &inInfo, nullptr, &activates, &count);
-	if (FAILED(hr) || count == 0)
+	HRESULT hr = E_FAIL;
+	if (codec == EMediaCodecId::AC3 || codec == EMediaCodecId::EAC3)
 	{
-		if (activates) CoTaskMemFree(activates);
-		errorReason = "no Media Foundation decoder for this audio codec on this machine";
-		return false;
+		// MFTEnumEx returns the Dolby IEC-61937 *converter* on current Windows,
+		// which is passthrough for SPDIF/HDMI and cannot produce PCM. The SDK's
+		// documented Dolby Digital Plus decoder is a separate system MFT and
+		// accepts both AC-3 and E-AC-3 elementary frames.
+		hr = CoCreateInstance(CLSID_CMSDDPlusDecMFT, nullptr, CLSCTX_INPROC_SERVER,
+						  IID_PPV_ARGS(&decoderMFT));
 	}
-	hr = activates[0]->ActivateObject(IID_PPV_ARGS(&decoderMFT));
-	for (UINT32 i = 0; i < count; i++) if (activates[i]) activates[i]->Release();
-	CoTaskMemFree(activates);
+	else
+	{
+		// MP2/MP3/FLAC have no single decoder CLSID shared by all supported
+		// Windows editions, so enumerate the decoder for the exact input type.
+		MFT_REGISTER_TYPE_INFO inInfo = { MFMediaType_Audio, subtype };
+		IMFActivate **activates = nullptr;
+		UINT32 count = 0;
+		hr = MFTEnumEx(MFT_CATEGORY_AUDIO_DECODER, MFT_ENUM_FLAG_ALL,
+					  &inInfo, nullptr, &activates, &count);
+		if (SUCCEEDED(hr) && count > 0)
+			hr = activates[0]->ActivateObject(IID_PPV_ARGS(&decoderMFT));
+		else if (SUCCEEDED(hr))
+			hr = MF_E_TOPO_CODEC_NOT_FOUND;
+		for (UINT32 i = 0; i < count; i++) if (activates[i]) activates[i]->Release();
+		if (activates) CoTaskMemFree(activates);
+	}
 	if (FAILED(hr) || !decoderMFT)
 	{
 		decoderMFT = nullptr;
-		errorReason = "IMFActivate::ActivateObject failed for the audio decoder";
+		errorReason = "Media Foundation could not activate the audio decoder";
 		return false;
 	}
 
-	IMFMediaType *inputType = nullptr;
-	hr = MFCreateMediaType(&inputType);
-	if (SUCCEEDED(hr))
+	// FLAC's configuration rides in MF_MT_USER_DATA, and Microsoft documents
+	// no layout for it. The candidates are tried in order and the first the
+	// MFT accepts wins (and is logged, so the Windows run says which): the
+	// codec private exactly as the container stored it ("fLaC" + metadata
+	// blocks for Matroska), the STREAMINFO block with its 4-byte header, the
+	// bare 34-byte body.
+	std::vector<std::vector<u8>> userData;
+	int bitsPerSample = 0;
+	if (codec == EMediaCodecId::FLAC)
 	{
-		inputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-		inputType->SetGUID(MF_MT_SUBTYPE, subtype);
-		inputType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, (UINT32)sampleRate);
-		inputType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, (UINT32)channels);
-		hr = decoderMFT->SetInputType(0, inputType, 0);
+		MT_AudioFrames::SFlacStreamInfo si;
+		if (!MT_AudioFrames::ParseFlacStreamInfo(config, configSize, si))
+		{
+			errorReason = "CAudioDecoderCompressedMF: FLAC without a readable STREAMINFO";
+			Teardown();
+			return false;
+		}
+		sampleRate = si.sampleRate;
+		channels = si.channels;
+		bitsPerSample = si.bitsPerSample;
+		userData.push_back(std::vector<u8>(config, config + configSize));
+		std::vector<u8> block = { 0x80, 0, 0, 34 };
+		block.insert(block.end(), si.body, si.body + 34);
+		userData.push_back(block);
+		userData.push_back(std::vector<u8>(si.body, si.body + 34));
 	}
-	if (inputType) inputType->Release();
+	else
+	{
+		userData.push_back(std::vector<u8>());   // one pass, no user data
+	}
+
+	for (size_t attempt = 0; attempt < userData.size(); attempt++)
+	{
+		IMFMediaType *inputType = nullptr;
+		hr = MFCreateMediaType(&inputType);
+		if (SUCCEEDED(hr))
+		{
+			inputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+			inputType->SetGUID(MF_MT_SUBTYPE, subtype);
+			inputType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, (UINT32)sampleRate);
+			inputType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, (UINT32)channels);
+			if (bitsPerSample > 0)
+				inputType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, (UINT32)bitsPerSample);
+			if (!userData[attempt].empty())
+				inputType->SetBlob(MF_MT_USER_DATA, userData[attempt].data(), (UINT32)userData[attempt].size());
+			hr = decoderMFT->SetInputType(0, inputType, 0);
+		}
+		if (inputType) inputType->Release();
+		if (SUCCEEDED(hr))
+		{
+			if (codec == EMediaCodecId::FLAC)
+				LOGD("CAudioDecoderCompressedMF: FLAC input type accepted with user-data candidate %zu (%zu bytes)",
+					 attempt, userData[attempt].size());
+			break;
+		}
+	}
 	if (FAILED(hr))
 	{
 		errorReason = "IMFTransform::SetInputType failed";
@@ -271,7 +331,18 @@ bool CAudioDecoderCompressedMF::DecodeChunk(const u8 *data, int size, std::vecto
 		buf = joined.data(); avail = joined.size();
 	}
 
-	const bool isAc3 = (codecId == EMediaCodecId::AC3);
+	// FLAC: one container block is one frame, and a FLAC frame header has no
+	// length to resynchronise by -- the chunk goes to the MFT whole.
+	if (codecId == EMediaCodecId::FLAC)
+	{
+		if (!DecodeOneFrame(data, size, outPCM))
+			return false;
+		outChannels = outputChannels;
+		outSampleRate = outputSampleRate;
+		return true;
+	}
+
+	const bool isAc3 = (codecId == EMediaCodecId::AC3 || codecId == EMediaCodecId::EAC3);
 	size_t pos = 0;
 	for (;;)
 	{

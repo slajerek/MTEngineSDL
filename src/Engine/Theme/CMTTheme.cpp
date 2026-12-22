@@ -31,6 +31,7 @@ static const MTThemeContrastRule kRules[] =
 	{ MTThemeToken_TextSecondary, MTThemeToken_Surface,        0.f, "WCAG 1.4.3 secondary text" },
 	{ MTThemeToken_TextSecondary, MTThemeToken_SurfaceRaised,  0.f, "WCAG 1.4.3 secondary text in a control" },
 	{ MTThemeToken_TextSecondary, MTThemeToken_SurfaceOverlay, 0.f, "WCAG 1.4.3 secondary text in a popup" },
+	{ MTThemeToken_TextPrimary,   MTThemeToken_SurfaceHover,   0.f, "WCAG 1.4.3 label of a hovered control" },
 	{ MTThemeToken_TextMuted,     MTThemeToken_Surface,        0.f, "WCAG 1.4.3 captions and status text" },
 	{ MTThemeToken_TextMuted,     MTThemeToken_SurfaceRaised,  0.f, "WCAG 1.4.3 captions inside a control" },
 	{ MTThemeToken_TextDisabled,  MTThemeToken_Surface,        2.0f, "floor only -- 1.4.3 exempts inactive components" },
@@ -66,6 +67,7 @@ static const int kTokenNeutralIndex[MTThemeToken_COUNT] =
 	1,   // Surface
 	2,   // SurfaceRaised
 	3,   // SurfaceOverlay
+	4,   // SurfaceHover
 	5,   // BorderSubtle
 	7,   // BorderStrong
 	6,   // TextDisabled
@@ -79,7 +81,8 @@ static bool IsSurfaceToken(MTThemeToken t)
 {
 	return t == MTThemeToken_Surface ||
 	       t == MTThemeToken_SurfaceRaised ||
-	       t == MTThemeToken_SurfaceOverlay;
+	       t == MTThemeToken_SurfaceOverlay ||
+	       t == MTThemeToken_SurfaceHover;
 }
 
 static float ContrastOf(const MTOkLch &a, const MTOkLch &b)
@@ -351,6 +354,7 @@ MTThemeResolved MT_ThemeResolveImported(const CMTThemeDef &def,
 	r.color[MTThemeToken_Surface]        = surface;
 	r.color[MTThemeToken_SurfaceRaised]  = CompositeOver(style.Colors[ImGuiCol_FrameBg], surface);
 	r.color[MTThemeToken_SurfaceOverlay] = CompositeOver(style.Colors[ImGuiCol_PopupBg], surface);
+	r.color[MTThemeToken_SurfaceHover]   = CompositeOver(style.Colors[ImGuiCol_FrameBgHovered], surface);
 	r.color[MTThemeToken_BorderSubtle]   = CompositeOver(style.Colors[ImGuiCol_Border], surface);
 
 	ImVec4 borderOpaque = style.Colors[ImGuiCol_Border];

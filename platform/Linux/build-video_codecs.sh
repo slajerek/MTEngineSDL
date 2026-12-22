@@ -81,6 +81,23 @@ mt_require_x86_assembler() {
 case "$ARCH" in
     x86_64|amd64) mt_require_x86_assembler || exit 1 ;;
 esac
+
+# dav1d is built with meson (run from its tarball -- python3 is the only
+# requirement for that), which drives ninja; FFmpeg's configure finds dav1d
+# only through pkg-config. Asked up front, like nasm.
+mt_require_dav1d_tools() {
+    local missing=()
+    command -v ninja >/dev/null 2>&1 || missing+=(ninja)
+    command -v pkg-config >/dev/null 2>&1 || missing+=(pkg-config)
+    command -v python3 >/dev/null 2>&1 || missing+=(python3)
+    [[ ${#missing[@]} -eq 0 ]] && return 0
+    echo "ERROR: building the AV1 decoder (dav1d) for FFmpeg needs: ${missing[*]} -- not on PATH." >&2
+    echo "       Install them:  sudo apt-get install -y ninja-build pkg-config python3" >&2
+    return 1
+}
+if [[ "$FFMPEG_ON" == "1" ]]; then
+  mt_require_dav1d_tools || exit 1
+fi
 BUILD_DIR="$CACHE_DIR/build-linux-$ARCH"
 OUT_LIB_DIR="$(mt_caps_lib_dir)"
 
@@ -179,6 +196,15 @@ OPUS_SHA256="65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1"
 # the macOS script -- it is the same upstream tarball on both platforms).
 FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
 FFMPEG_SHA256="089bc60fb59d6aecc5d994ff530fd0dcb3ee39aa55867849a2bbc4e555f9c304"
+# dav1d (AV1) and the meson that builds it -- same pins as the macOS twin, and
+# the same reasons: FFmpeg's own av1 decoder is hardware-only; meson runs from
+# its release tarball, never installed, and ships nothing.
+DAV1D_VERSION="1.5.1"
+DAV1D_URL="https://downloads.videolan.org/pub/videolan/dav1d/${DAV1D_VERSION}/dav1d-${DAV1D_VERSION}.tar.xz"
+DAV1D_SHA256="401813f1f89fa8fd4295805aa5284d9aed9bc7fc1fdbe554af4292f64cbabe21"
+MESON_VERSION="1.6.1"
+MESON_URL="https://github.com/mesonbuild/meson/releases/download/${MESON_VERSION}/meson-${MESON_VERSION}.tar.gz"
+MESON_SHA256="1eca49eb6c26d58bbee67fd3337d8ef557c0804e30a6d16bfdf269db997464de"
 
 mkdir -p "$DOWNLOAD_DIR" "$SRC_DIR" "$OUT_LIB_DIR"
 
@@ -244,7 +270,7 @@ ffmpeg_policy_sha="$(printf '%s|%s|%s|%s' \
   "${MT_FFMPEG_PARSERS:-}"  "${MT_FFMPEG_DECODERS_WITHHELD:-}" \
   | _mt_sha256_stdin)"
 
-stamp_value="${script_sha}:libvpx-${VPX_VERSION}:opus-${OPUS_VERSION}:ffmpeg-${FFMPEG_VERSION}:linux-${ARCH}:mode-${FFMPEG_BUILD_MODE}:policy-${ffmpeg_policy_sha}:ffmpeg-${FFMPEG_ON}"
+stamp_value="${script_sha}:libvpx-${VPX_VERSION}:opus-${OPUS_VERSION}:ffmpeg-${FFMPEG_VERSION}:dav1d-${DAV1D_VERSION}:linux-${ARCH}:mode-${FFMPEG_BUILD_MODE}:policy-${ffmpeg_policy_sha}:ffmpeg-${FFMPEG_ON}"
 # With FFmpeg off there is no libavcodec.so to find; demanding one would mean
 # the stamp never hits and libvpx+opus rebuild on every single invocation.
 if [[ "$FFMPEG_ON" == "0" ]]; then
@@ -433,9 +459,48 @@ build_opus() {
   popd >/dev/null
 }
 
+build_dav1d() {
+  local prefix="$1"
+  local build="$BUILD_DIR/dav1d"
+
+  # Native, static, PIC (meson's default for a static library -- required:
+  # it is linked into the libavcodec shared object). libavcodec is the only
+  # consumer, so no tools/tests/examples.
+  mkdir -p "$build"
+  CC="$HOST_CC" python3 "$SRC_DIR/meson-${MESON_VERSION}/meson.py" setup "$build/out" "$SRC_DIR/dav1d-${DAV1D_VERSION}" \
+    --prefix="$prefix" --libdir=lib \
+    --buildtype=release --default-library=static -Db_staticpic=true \
+    -Denable_tools=false -Denable_tests=false -Denable_examples=false -Denable_docs=false \
+    2>&1 | tee "$build/setup.log"
+  ninja -C "$build/out" -j "$JOBS" 2>&1 | tee "$build/make.log"
+  ninja -C "$build/out" install 2>&1 | tee "$build/install.log"
+  require_file "$prefix/lib/libdav1d.a"
+  require_file "$prefix/lib/pkgconfig/dav1d.pc"
+}
+
+# THE COMPONENT ARGUMENTS, PER MODE (2026-10-16) -- see the macOS twin for the
+# whole argument. `commercial` names every component and is held to the lists
+# exactly; `full` (private, never distributed) enables every demuxer, decoder,
+# parser and bsf and holds the lists as a floor. NO zlib here, unlike macOS:
+# there it is an OS library, here it would be a distro package, which the
+# third-party policy forbids and require_ffmpeg_clean_deps would refuse.
+ffmpeg_component_args() {
+  if [[ "$FFMPEG_BUILD_MODE" == "full" ]]; then
+    printf '%s\n' --enable-demuxers --enable-decoders --enable-parsers --enable-bsfs
+  else
+    printf '%s\n' \
+      --enable-demuxer="$(policy_csv "$MT_FFMPEG_DEMUXERS")" \
+      --enable-decoder="$(policy_csv "$MT_FFMPEG_DECODERS")" \
+      --enable-parser="$(policy_csv "$MT_FFMPEG_PARSERS")" \
+      --disable-bsfs --enable-bsf=hevc_mp4toannexb,h264_mp4toannexb,aac_adtstoasc
+  fi
+}
+
 build_ffmpeg() {
   local prefix="$1"
   local build="$BUILD_DIR/ffmpeg"
+  local component_args=()
+  while IFS= read -r a; do component_args+=("$a"); done < <(ffmpeg_component_args)
 
   mkdir -p "$build"
   pushd "$build" >/dev/null
@@ -465,16 +530,17 @@ build_ffmpeg() {
   # Approved deviation (H.263 patents expired; documented in spec codec
   # table). The exact resulting decoder set is asserted after configure via
   # require_ffmpeg_exact_set. (Identical note to the macOS script.)
+  # PKG_CONFIG_LIBDIR REPLACES the search path: the dav1d found is the one
+  # just built into $prefix, never the distro's.
+  PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" PKG_CONFIG_PATH="" \
   "$SRC_DIR/ffmpeg-${FFMPEG_VERSION}/configure" --prefix="$prefix" \
     --arch="$ARCH" --cc="$HOST_CC" \
     --enable-shared --disable-static --disable-programs --disable-doc \
     --disable-network --disable-everything \
     --enable-protocol=file \
-    --enable-demuxer="$(policy_csv "$MT_FFMPEG_DEMUXERS")" \
-    --enable-decoder="$(policy_csv "$MT_FFMPEG_DECODERS")" \
-    --enable-parser="$(policy_csv "$MT_FFMPEG_PARSERS")" \
-    --disable-encoders --disable-muxers --disable-filters --disable-bsfs \
-    --enable-bsf=hevc_mp4toannexb,h264_mp4toannexb,aac_adtstoasc \
+    "${component_args[@]}" \
+    --enable-libdav1d --pkg-config-flags=--static \
+    --disable-encoders --disable-muxers --disable-filters \
     --disable-devices \
     --disable-autodetect \
     2>&1 | tee "$build/configure.log"
@@ -543,6 +609,36 @@ require_ffmpeg_exact_set() {
   fi
 }
 
+# The `full`-mode guard (identical to the macOS twin): every required name
+# must still be enabled; anything else may be.
+require_ffmpeg_superset() {
+  local build="$1"
+  local kind="$2"
+  local required_list="$3"
+  local config_components_h="$build/config_components.h"
+  require_file "$config_components_h"
+  local name missing=()
+  for name in $required_list; do
+    local upper
+    upper="$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')"
+    grep -Eq "^#define CONFIG_${upper}_${kind} 1$" "$config_components_h" || missing+=("$name")
+  done
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    echo "ERROR: ffmpeg ${kind} set in $config_components_h (mode: $FFMPEG_BUILD_MODE) is missing required: ${missing[*]}" >&2
+    exit 1
+  fi
+}
+
+# BOTH MODES: LGPL only (identical to the macOS twin).
+require_ffmpeg_lgpl_only() {
+  local config_h="$1/config.h"
+  require_file "$config_h"
+  if ! grep -Eq '^#define CONFIG_GPL 0$' "$config_h" || ! grep -Eq '^#define CONFIG_NONFREE 0$' "$config_h"; then
+    echo "ERROR: $config_h is not LGPL-only (CONFIG_GPL/CONFIG_NONFREE not both 0)" >&2
+    exit 1
+  fi
+}
+
 require_ffmpeg_decoder_disabled() {
   local build="$1"
   local decoder="$2"
@@ -607,12 +703,16 @@ download_archive "libvpx-${VPX_VERSION}" "$VPX_URL" "$VPX_SHA256"
 download_archive "opus-${OPUS_VERSION}" "$OPUS_URL" "$OPUS_SHA256"
 if [[ "$FFMPEG_ON" == "1" ]]; then
   download_archive_xz "ffmpeg-${FFMPEG_VERSION}" "$FFMPEG_URL" "$FFMPEG_SHA256"
+  download_archive_xz "dav1d-${DAV1D_VERSION}" "$DAV1D_URL" "$DAV1D_SHA256"
+  download_archive "meson-${MESON_VERSION}" "$MESON_URL" "$MESON_SHA256"
 fi
 
 extract_archive "libvpx-${VPX_VERSION}" "libvpx-${VPX_VERSION}"
 extract_archive "opus-${OPUS_VERSION}" "opus-${OPUS_VERSION}"
 if [[ "$FFMPEG_ON" == "1" ]]; then
   extract_archive_xz "ffmpeg-${FFMPEG_VERSION}" "ffmpeg-${FFMPEG_VERSION}"
+  extract_archive_xz "dav1d-${DAV1D_VERSION}" "dav1d-${DAV1D_VERSION}"
+  extract_archive "meson-${MESON_VERSION}" "meson-${MESON_VERSION}"
 fi
 
 rm -rf "$BUILD_DIR" "$PREFIX_DIR"
@@ -621,20 +721,26 @@ mkdir -p "$BUILD_DIR" "$PREFIX_DIR"
 build_libvpx "$PREFIX_DIR"
 build_opus "$PREFIX_DIR"
 if [[ "$FFMPEG_ON" == "1" ]]; then
+  build_dav1d "$PREFIX_DIR"
   build_ffmpeg "$PREFIX_DIR"
 
   # Every guard below reads $BUILD_DIR/ffmpeg and hard-exits when it is
   # missing, so they belong inside the gate with the build that creates it.
   # ONE expected set per kind, whatever the mode. (Identical note to the macOS
   # script.) Only the absence check is mode-specific.
-  require_ffmpeg_exact_set "$BUILD_DIR/ffmpeg" "DECODER" "$FFMPEG_EXPECTED_DECODERS"
-  require_ffmpeg_exact_set "$BUILD_DIR/ffmpeg" "PARSER" "$FFMPEG_EXPECTED_PARSERS"
-  if [[ "$FFMPEG_BUILD_MODE" == "commercial" ]]; then
+  require_ffmpeg_lgpl_only "$BUILD_DIR/ffmpeg"
+  if [[ "$FFMPEG_BUILD_MODE" == "full" ]]; then
+    require_ffmpeg_superset "$BUILD_DIR/ffmpeg" "DECODER" "$FFMPEG_EXPECTED_DECODERS"
+    require_ffmpeg_superset "$BUILD_DIR/ffmpeg" "PARSER" "$FFMPEG_EXPECTED_PARSERS"
+    require_ffmpeg_superset "$BUILD_DIR/ffmpeg" "DEMUXER" "$FFMPEG_EXPECTED_DEMUXERS"
+  else
+    require_ffmpeg_exact_set "$BUILD_DIR/ffmpeg" "DECODER" "$FFMPEG_EXPECTED_DECODERS"
+    require_ffmpeg_exact_set "$BUILD_DIR/ffmpeg" "PARSER" "$FFMPEG_EXPECTED_PARSERS"
     for dec in $FFMPEG_FORBIDDEN_DECODERS_COMMERCIAL; do
       require_ffmpeg_decoder_disabled "$BUILD_DIR/ffmpeg" "$dec"
     done
+    require_ffmpeg_exact_set "$BUILD_DIR/ffmpeg" "DEMUXER" "$FFMPEG_EXPECTED_DEMUXERS"
   fi
-  require_ffmpeg_exact_set "$BUILD_DIR/ffmpeg" "DEMUXER" "$FFMPEG_EXPECTED_DEMUXERS"
 
   for ff_lib in libavutil libavcodec libavformat libswscale libswresample; do
     ff_soname="$(ffmpeg_soname_link "$PREFIX_DIR/lib" "$ff_lib")"

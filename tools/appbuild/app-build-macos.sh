@@ -26,7 +26,10 @@
 # Usage (from the app stub):
 #   tools/appbuild/app-build-macos.sh --app-dir <dir> [--debug|--release]
 #       [--clean] [--skip-deps] [--prod] [--gc [gc-args...]]
-#       [--set KEY=VALUE ...]
+#       [--set KEY=VALUE ...] [--archive [--xcode-arg ARG ...]]
+#   --archive produces a signed Release .xcarchive under MT_OUT instead of
+#   an unsigned development bundle or --prod package. Signing settings and
+#   provisioning are supplied by the app via repeated --xcode-arg options.
 #   --prod adds stage 8, the release package under platform/MacOS/prod/. A
 #   DEVELOPMENT build -- the default -- produces no package and copies no
 #   assets: it runs, and is tested, from the git root. A FINAL build passes
@@ -60,6 +63,8 @@ CONFIGURATION="Release"
 CLEAN=false
 SKIP_DEPS=false
 MAKE_PROD=false
+MAKE_ARCHIVE=false
+ARCHIVE_XCODE_ARGS=()
 LOGS=""
 SYMBOLS=""
 TIER=""
@@ -78,6 +83,8 @@ while [[ $# -gt 0 ]]; do
         --gc)        shift; exec python3 "$ENGINE_DIR/tools/appbuild/mtengine-gc.py" "$@" ;;
         --skip-deps) SKIP_DEPS=true ;;
         --prod)      MAKE_PROD=true ;;
+        --archive)   MAKE_ARCHIVE=true ;;
+        --xcode-arg) [[ -n "${2:-}" ]] || { echo "ERROR: --xcode-arg needs a value" >&2; exit 2; }; ARCHIVE_XCODE_ARGS+=("$2"); shift ;;
         # The old default was to package on every build and --no-prod opted
         # out. Rejected rather than accepted as a no-op: a script still
         # passing it must fail loudly, not quietly build something else.
@@ -91,13 +98,22 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$APP_DIR" ]] || { echo "ERROR: --app-dir is required (the stub passes it)." >&2; exit 2; }
+if [[ "$MAKE_ARCHIVE" == "true" ]]; then
+    [[ "$CONFIGURATION" == "Release" && "$CLEAN" == "false" && "$MAKE_PROD" == "false" ]] ||
+        { echo "ERROR: --archive requires Release and excludes --clean and --prod." >&2; exit 2; }
+    [[ -n "$LOGS" ]] || LOGS=off
+    [[ -n "$SYMBOLS" ]] || SYMBOLS=off
+    [[ -n "$TIER" ]] || TIER=commercial
+elif [[ ${#ARCHIVE_XCODE_ARGS[@]} -ne 0 ]]; then
+    echo "ERROR: --xcode-arg requires --archive." >&2; exit 2
+fi
 
 # A final build tells the dependency scripts so: build-jpeg.sh then REFUSES an
 # x86_64 slice without SIMD (no nasm) instead of warning. Exported before the
 # deps and compile stages; the Xcode script phases inherit it from xcodebuild.
 # The driver OWNS the variable (like the Windows driver): a value inherited from
 # the calling shell never turns a development build into a final one.
-if [[ "$MAKE_PROD" == "true" ]]; then export MT_PROD_BUILD=1; else unset MT_PROD_BUILD; fi
+if [[ "$MAKE_PROD" == "true" || "$MAKE_ARCHIVE" == "true" ]]; then export MT_PROD_BUILD=1; else unset MT_PROD_BUILD; fi
 APP_DIR="$(cd "$APP_DIR" && pwd)"
 
 # ---------------------------------------------------------------------------
@@ -284,6 +300,19 @@ fi
 #    the scheme, with the same settings; MT_CAPS_WRAPPER=1 makes the Xcode
 #    pre-action skip its own resolve AND never touch the shared IDE channel.
 # ---------------------------------------------------------------------------
+if [[ "$MAKE_ARCHIVE" == "true" ]]; then
+    ARCHIVE_DIR="$MT_OUT/app-archive"
+    ARCHIVE="$ARCHIVE_DIR/$MT_MACOS_SCHEME.xcarchive"
+    xcodebuild -project "$APP_DIR/$MT_MACOS_PROJECT" -scheme "$MT_MACOS_SCHEME" \
+        -configuration "$CONFIGURATION" -derivedDataPath "$ARCHIVE_DIR/DerivedData" \
+        "${MT_SETTINGS[@]}" MT_CAPS_WRAPPER=1 CODE_SIGN_STYLE=Automatic \
+        ${ARCHIVE_XCODE_ARGS[@]+"${ARCHIVE_XCODE_ARGS[@]}"} archive -archivePath "$ARCHIVE"
+    APP_BUNDLE="$ARCHIVE/Products/Applications/$MT_MACOS_SCHEME.app"
+    codesign --verify --deep --strict "$APP_BUNDLE"
+    SIGNATURE=$(codesign -d -vv "$APP_BUNDLE" 2>&1)
+    grep -Eq '^Authority=.' <<< "$SIGNATURE" ||
+        { echo "ERROR: archive app has no signing authority." >&2; exit 1; }
+else
 XCODE_ARGS=(
     -project "$APP_DIR/$MT_MACOS_PROJECT"
     -scheme "$MT_MACOS_SCHEME"
@@ -350,6 +379,7 @@ xcodebuild "${XCODE_ARGS[@]}" "${MT_SETTINGS[@]}" MT_CAPS_WRAPPER=1 ${MTENGINE_X
 
 mkdir -p "$BUILT_PRODUCTS_DIR" 2>/dev/null || true
 printf '%s\n' "$MT_CAPS_LIBS_DIR" > "$FW_STAMP" 2>/dev/null || true
+fi
 APP_BINARY="$APP_BUNDLE/Contents/MacOS/$MT_MACOS_SCHEME"
 [[ -f "$APP_BINARY" ]] || { echo "ERROR: build reported success but no binary at $APP_BINARY" >&2; exit 1; }
 
@@ -419,6 +449,14 @@ if [[ -n "${MT_HOOK_POST_BUILD:-}" ]]; then
     APP_DIR="$APP_DIR" APP_BINARY="$APP_BINARY" APP_BUNDLE="${APP_BUNDLE:-}" \
     CONFIGURATION="$CONFIGURATION" MT_OUT="$MT_OUT" \
         bash "$HOOK"
+fi
+
+# Xcode owns the archive's symbols and signature. Never strip or mutate its
+# signed bundle after verification.
+if [[ "$MAKE_ARCHIVE" == "true" ]]; then
+    echo "ARCHIVE=$ARCHIVE"
+    echo "APP=$APP_BUNDLE"
+    exit 0
 fi
 
 # ---------------------------------------------------------------------------

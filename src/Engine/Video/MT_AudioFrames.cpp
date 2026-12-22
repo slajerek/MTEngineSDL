@@ -1,4 +1,5 @@
 #include "MT_AudioFrames.h"
+#include <cstring>
 
 namespace
 {
@@ -120,4 +121,57 @@ size_t MT_AudioFrames::FindAc3Sync(const u8 *data, size_t avail)
 		if (data[i] == 0x0B && data[i + 1] == 0x77)
 			return i;
 	return avail;
+}
+
+// ============================================================================
+// FLAC STREAMINFO (2026-10-17)
+// ============================================================================
+bool MT_AudioFrames::ParseFlacStreamInfo(const u8 *config, size_t size, SFlacStreamInfo &out)
+{
+	out = SFlacStreamInfo();
+	if (config == NULL)
+		return false;
+
+	const u8 *body = NULL;
+	if (size >= 4 + 4 + 34 && memcmp(config, "fLaC", 4) == 0)
+	{
+		// "fLaC", then metadata blocks; STREAMINFO (type 0) must be first.
+		if ((config[4] & 0x7F) != 0)
+			return false;
+		body = config + 8;
+	}
+	else if (size >= 4 + 34 && (config[0] & 0x7F) == 0 &&
+			 ((config[1] << 16) | (config[2] << 8) | config[3]) == 34)
+	{
+		body = config + 4;      // a bare metadata block
+	}
+	else if (size == 34)
+	{
+		body = config;          // a bare STREAMINFO body
+	}
+	if (body == NULL)
+		return false;
+
+	memcpy(out.body, body, 34);
+	out.minBlockSize = (u32)((body[0] << 8) | body[1]);
+	out.maxBlockSize = (u32)((body[2] << 8) | body[3]);
+	// Bytes 10..13: sample rate (20 bits), channels-1 (3), bits-1 (5), then
+	// the top 4 bits of the 36-bit total-samples count.
+	out.sampleRate = ((u32)body[10] << 12) | ((u32)body[11] << 4) | ((u32)body[12] >> 4);
+	out.channels = ((body[12] >> 1) & 0x07) + 1;
+	out.bitsPerSample = (((body[12] & 0x01) << 4) | (body[13] >> 4)) + 1;
+	return out.maxBlockSize >= 16 && out.sampleRate > 0;
+}
+
+std::vector<u8> MT_AudioFrames::BuildFlacDfLaCookie(const SFlacStreamInfo &info)
+{
+	std::vector<u8> c;
+	const u32 total = 4 + 4 + 4 + 4 + 34;
+	c.push_back((u8)(total >> 24)); c.push_back((u8)(total >> 16));
+	c.push_back((u8)(total >> 8));  c.push_back((u8)total);
+	c.push_back('d'); c.push_back('f'); c.push_back('L'); c.push_back('a');
+	c.push_back(0); c.push_back(0); c.push_back(0); c.push_back(0);      // version 0, flags 0
+	c.push_back(0x80); c.push_back(0); c.push_back(0); c.push_back(34); // last block, STREAMINFO, 34 bytes
+	c.insert(c.end(), info.body, info.body + 34);
+	return c;
 }

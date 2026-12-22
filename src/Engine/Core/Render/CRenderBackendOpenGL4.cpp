@@ -808,14 +808,14 @@ bool CRenderBackendOpenGL4::ImageNeedsSamplerOverride(CSlrImage *image)
 	return !image->linearScaling || image->compressedMipCount > 1;
 }
 
-void CRenderBackendOpenGL4::QueueSamplerForImage(CSlrImage *image)
+void CRenderBackendOpenGL4::QueueSamplerForImage(CSlrImage *image, ImDrawList *drawList)
 {
-	ImGui::GetWindowDrawList()->AddCallback(GLDrawCallbackUseTextureOwnFilter, NULL);
+	(drawList ? drawList : ImGui::GetWindowDrawList())->AddCallback(GLDrawCallbackUseTextureOwnFilter, NULL);
 }
 
-void CRenderBackendOpenGL4::QueueDefaultSampler()
+void CRenderBackendOpenGL4::QueueDefaultSampler(ImDrawList *drawList)
 {
-	ImGui::GetWindowDrawList()->AddCallback(GLDrawCallbackRestoreImGuiSampler, NULL);
+	(drawList ? drawList : ImGui::GetWindowDrawList())->AddCallback(GLDrawCallbackRestoreImGuiSampler, NULL);
 }
 
 bool CRenderBackendOpenGL4::ReadFramebufferPixels(int x, int y, int w, int h, unsigned int *outRGBA)
@@ -848,8 +848,43 @@ bool CRenderBackendOpenGL4::ReadFramebufferPixels(int x, int y, int w, int h, un
 
 // --- video plane textures -------------------------------------------------
 
+void CRenderBackendOpenGL4::SetPlaneTextureNearest(void *tex, bool nearest)
+{
+	const GLuint name = (GLuint)(uintptr_t)tex;
+	if (name == 0)
+		return;
+	GLint prev = 0;
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+	glBindTexture(GL_TEXTURE_2D, name);
+	// Magnify nearest, minify linear -- the same pair a non-linear CSlrImage
+	// gets (UpdateTextureLinearScaling), so a frame shown through an adapter
+	// matches a cache image of the same picture.
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, nearest ? GL_NEAREST : GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+}
+
+bool CRenderBackendOpenGL4::QueryPlaneTextureNearest(void *tex, bool &outNearest)
+{
+	const GLuint name = (GLuint)(uintptr_t)tex;
+	if (name == 0)
+		return false;
+	GLint prev = 0, mag = 0;
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+	glBindTexture(GL_TEXTURE_2D, name);
+	glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &mag);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+	outNearest = (mag == GL_NEAREST);
+	return true;
+}
+
 void *CRenderBackendOpenGL4::CreatePlaneTexture(int width, int height, int channels, int bytesPerChannel)
 {
+	// 4 channels = an RGBA8 display-ready frame (the contract allows no other
+	// 4-channel depth). Refused before glGenTextures so nothing leaks.
+	if (channels == 4 && bytesPerChannel != 1)
+		return NULL;
+
 	GLuint tex = 0;
 	glGenTextures(1, &tex);
 	if (tex == 0)
@@ -864,7 +899,12 @@ void *CRenderBackendOpenGL4::CreatePlaneTexture(int width, int height, int chann
 	GLint internalFormat = GL_R8;
 	GLenum format = GL_RED;
 	GLenum type = GL_UNSIGNED_BYTE;
-	if (channels == 2)
+	if (channels == 4)
+	{
+		internalFormat = GL_RGBA8;
+		format = GL_RGBA;
+	}
+	else if (channels == 2)
 	{
 		internalFormat = (bytesPerChannel == 2) ? GL_RG16 : GL_RG8;
 		format = GL_RG;
@@ -892,9 +932,11 @@ void CRenderBackendOpenGL4::UpdatePlaneTexture(void *tex, const void *data, int 
 	glBindTexture(GL_TEXTURE_2D, id);
 	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &internalFormat);
 
-	GLenum format = (internalFormat == GL_RG8 || internalFormat == GL_RG16) ? GL_RG : GL_RED;
+	GLenum format = (internalFormat == GL_RGBA8) ? GL_RGBA
+				  : (internalFormat == GL_RG8 || internalFormat == GL_RG16) ? GL_RG : GL_RED;
 	GLenum type = (internalFormat == GL_R16 || internalFormat == GL_RG16) ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
-	int bytesPerPixel = ((format == GL_RG) ? 2 : 1) * ((type == GL_UNSIGNED_SHORT) ? 2 : 1);
+	int channels = (format == GL_RGBA) ? 4 : (format == GL_RG) ? 2 : 1;
+	int bytesPerPixel = channels * ((type == GL_UNSIGNED_SHORT) ? 2 : 1);
 
 	// Source rows may be padded; GL_UNPACK_ROW_LENGTH is in PIXELS, not bytes.
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -914,6 +956,17 @@ void CRenderBackendOpenGL4::DeletePlaneTexture(void *tex)
 		return;
 	GLuint id = (GLuint)(uintptr_t)tex;
 	glDeleteTextures(1, &id);
+}
+
+void CRenderBackendOpenGL4::DeletePlaneTextureLate(void *tex)
+{
+	// Same deferral as CGLRenderTarget::Destroy(): an ImGui draw list recorded
+	// this frame may still bind the name at present time, and a deleted name
+	// raises GL_INVALID_OPERATION in a core profile. The next frame's
+	// VID_BindImages() deletes it, before anything is recorded.
+	if (tex == NULL)
+		return;
+	VID_PostDeleteGLTexture((unsigned int)(uintptr_t)tex);
 }
 
 // --- CM-E display LUT (3D) ------------------------------------------------

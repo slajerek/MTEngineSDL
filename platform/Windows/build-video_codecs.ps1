@@ -229,6 +229,15 @@ $opusHash  = "65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1"
 # the macOS script -- it is the same upstream tarball on both platforms).
 $ffmpegUrl  = "https://ffmpeg.org/releases/ffmpeg-$ffmpegVersion.tar.xz"
 $ffmpegHash = "089bc60fb59d6aecc5d994ff530fd0dcb3ee39aa55867849a2bbc4e555f9c304"
+# dav1d (AV1) and the meson that builds it -- same pins as the macOS/Linux
+# scripts: FFmpeg's own av1 decoder is hardware-only; meson runs from its
+# release tarball (python meson.py), is never installed, and ships nothing.
+$dav1dVersion = "1.5.1"
+$dav1dUrl     = "https://downloads.videolan.org/pub/videolan/dav1d/$dav1dVersion/dav1d-$dav1dVersion.tar.xz"
+$dav1dHash    = "401813f1f89fa8fd4295805aa5284d9aed9bc7fc1fdbe554af4292f64cbabe21"
+$mesonVersion = "1.6.1"
+$mesonUrl     = "https://github.com/mesonbuild/meson/releases/download/$mesonVersion/meson-$mesonVersion.tar.gz"
+$mesonHash    = "1eca49eb6c26d58bbee67fd3337d8ef557c0804e30a6d16bfdf269db997464de"
 
 # The exact component sets expected in the built FFmpeg libraries, per build
 # mode: the 19 decoders explicitly requested via --enable-decoder in the
@@ -335,11 +344,22 @@ $ffmpegPolicyString = "$($env:MT_FFMPEG_DECODERS)|$($env:MT_FFMPEG_DEMUXERS)|$($
 $ffmpegPolicyStream = [System.IO.MemoryStream]::new([System.Text.Encoding]::UTF8.GetBytes($ffmpegPolicyString))
 $ffmpegPolicyHash = (Get-FileHash -InputStream $ffmpegPolicyStream -Algorithm SHA256).Hash.ToLower()
 
-$stampValue = "$scriptHash|libvpx-$vpxVersion|opus-$opusVersion|ffmpeg-$ffmpegVersion|$Platform|$Configuration|mode-$ffmpegBuildMode|policy-$ffmpegPolicyHash"
-$ffmpegStampValue = "$scriptHash|ffmpeg-$ffmpegVersion|$Platform|mode-$ffmpegBuildMode|policy-$ffmpegPolicyHash"
+$stampValue = "$scriptHash|libvpx-$vpxVersion|opus-$opusVersion|ffmpeg-$ffmpegVersion|dav1d-$dav1dVersion|$Platform|$Configuration|mode-$ffmpegBuildMode|policy-$ffmpegPolicyHash"
+$ffmpegStampValue = "$scriptHash|ffmpeg-$ffmpegVersion|dav1d-$dav1dVersion|$Platform|mode-$ffmpegBuildMode|policy-$ffmpegPolicyHash"
+
+$ffmpegEnabled = if ($null -ne $env:MT_ENABLE_FFMPEG) { $env:MT_ENABLE_FFMPEG } else { '1' }
+if ($ffmpegEnabled -notin @('0', '1')) {
+    throw "MT_ENABLE_FFMPEG must be 0 or 1 (got '$ffmpegEnabled')"
+}
 
 $ffmpegUpToDate = $false
-if ((Test-Path (Join-Path $ffmpegPrefix "lib")) -and (Test-Path (Join-Path $ffmpegPrefix "bin")) -and (Test-Path $ffmpegStampFile)) {
+if ($ffmpegEnabled -eq '0') {
+    # The commercial tier still needs the vpx/opus archive below, but it must
+    # not acquire or expose FFmpeg.  Remove a stale prefix from a previous
+    # tier/build before the app project scans and copies runtime DLLs.
+    Remove-Item -Recurse -Force $ffmpegPrefix -ErrorAction SilentlyContinue
+    $ffmpegUpToDate = $true
+} elseif ((Test-Path (Join-Path $ffmpegPrefix "lib")) -and (Test-Path (Join-Path $ffmpegPrefix "bin")) -and (Test-Path $ffmpegStampFile)) {
     $existing = (Get-Content $ffmpegStampFile -Raw).Trim()
     if ($existing -eq $ffmpegStampValue) { $ffmpegUpToDate = $true }
 }
@@ -533,6 +553,14 @@ function Import-VcVars([string]$Arch) {
     } else {
         $env:PATH = "$msys2Root\usr\bin;$afterPath"
     }
+    # vcvarsall can normalize or de-duplicate PATH, so the suffix test above
+    # is not guaranteed to identify its toolchain prefix.  In that case the
+    # MSYS2 fallback places its GNU link.exe first; Meson then rejects it even
+    # though cl.exe is available.  Anchor the actual VC tool directory found
+    # through cl.exe before MSYS2 and every inherited entry.
+    $clCommand = Get-Command cl.exe -CommandType Application -ErrorAction Stop
+    $vcToolsDir = Split-Path -Parent $clCommand.Source
+    $env:PATH = "$vcToolsDir;$env:PATH"
 }
 
 # Converts a Windows path (C:\foo\bar) to the /c/foo/bar form MSYS2 bash and
@@ -661,6 +689,28 @@ function Require-FfmpegExactSet([string]$buildDir, [string]$kind, [string]$expec
     }
 }
 
+# The `full`-mode guard (same as the macOS/Linux twins): every required name
+# must still be enabled; anything else may be.
+function Require-FfmpegSuperset([string]$buildDir, [string]$kind, [string]$requiredList) {
+    $configComponentsPath = Join-Path $buildDir "config_components.h"
+    $actual = @(Get-EnabledComponents $configComponentsPath $kind)
+    $missing = @(($requiredList -split '\s+' | Where-Object { $_ }) | Where-Object { $actual -notcontains $_ })
+    if ($missing.Count -gt 0) {
+        throw "FFmpeg $kind set in $configComponentsPath (mode: $ffmpegBuildMode) is missing required: $($missing -join ' ')"
+    }
+}
+
+# BOTH MODES: LGPL only. `full` enables components wholesale, which is exactly
+# where a GPL or nonfree one would slip in if a flag ever did.
+function Require-FfmpegLgplOnly([string]$buildDir) {
+    $configH = Join-Path $buildDir "config.h"
+    Require-File $configH
+    $text = Get-Content -Path $configH -Raw
+    if ($text -notmatch '(?m)^#define CONFIG_GPL 0\s*$' -or $text -notmatch '(?m)^#define CONFIG_NONFREE 0\s*$') {
+        throw "$configH is not LGPL-only (CONFIG_GPL/CONFIG_NONFREE not both 0)"
+    }
+}
+
 function Require-FfmpegDecoderDisabled([string]$buildDir, [string]$decoder) {
     $configComponentsPath = Join-Path $buildDir "config_components.h"
     Require-File $configComponentsPath
@@ -694,6 +744,8 @@ function Require-Symbol([string]$libPath, [string]$symbol) {
 Download-Archive "libvpx-$vpxVersion" $vpxUrl $vpxHash "tar.gz"
 Download-Archive "opus-$opusVersion" $opusUrl $opusHash "tar.gz"
 Download-Archive "ffmpeg-$ffmpegVersion" $ffmpegUrl $ffmpegHash "tar.xz"
+Download-Archive "dav1d-$dav1dVersion" $dav1dUrl $dav1dHash "tar.xz"
+Download-Archive "meson-$mesonVersion" $mesonUrl $mesonHash "tar.gz"
 
 # The -Expect lists are the files the build IMMEDIATELY needs and would
 # otherwise miss late and confusingly: each tree's configure, and -- for FFmpeg,
@@ -702,6 +754,8 @@ Download-Archive "ffmpeg-$ffmpegVersion" $ffmpegUrl $ffmpegHash "tar.xz"
 Extract-Archive "libvpx-$vpxVersion" "libvpx-$vpxVersion" "tar.gz" "-xzf" @("configure")
 Extract-Archive "opus-$opusVersion" "opus-$opusVersion" "tar.gz" "-xzf" @("configure")
 Extract-Archive "ffmpeg-$ffmpegVersion" "ffmpeg-$ffmpegVersion" "tar.xz" "-xJf" @("configure", "Makefile")
+Extract-Archive "dav1d-$dav1dVersion" "dav1d-$dav1dVersion" "tar.xz" "-xJf" @("meson.build")
+Extract-Archive "meson-$mesonVersion" "meson-$mesonVersion" "tar.gz" "-xzf" @("meson.py")
 
 # ==================== load VS environment for this Platform ====================
 
@@ -774,15 +828,139 @@ if ($Platform -eq 'ARM64') {
 # No mode branch: $ffmpegDecoders and $ffmpegParsers already carry the
 # withheld names when the resolved mode is `full`, decided by mtcaps from
 # MT_PRIVATE_BUILD. The branch this replaces read the licence TIER.
+# THE COMPONENT ARGUMENTS, PER MODE (2026-10-16) -- see the macOS twin for the
+# whole argument. `commercial` names every component and is held to the lists
+# exactly; `full` (private, never distributed) enables every demuxer, decoder,
+# parser and bsf and holds the lists as a floor. No zlib: Windows has no OS
+# zlib, and a vendored one is a separate decision.
+if ($ffmpegBuildMode -eq "full") {
+    $ffmpegComponentArgs = "--enable-demuxers --enable-decoders --enable-parsers --enable-bsfs"
+} else {
+    $ffmpegComponentArgs = "--enable-demuxer=$(Policy-Csv $ffmpegDemuxers) --enable-decoder=$(Policy-Csv $ffmpegDecoders) --enable-parser=$(Policy-Csv $ffmpegParsers) --disable-bsfs --enable-bsf=hevc_mp4toannexb,h264_mp4toannexb,aac_adtstoasc"
+}
 $ffmpegModeConfigureArgs = ""
+
+# dav1d's tools, asked before anything is built (same reason as nasm above).
+# Python runs meson from its tarball; ninja is the one Visual Studio bundles if
+# none is on PATH. The App Execution Alias stub on PATH is not a Python -- only
+# trust a candidate that actually runs (the build-image_codecs.ps1 probe).
+$pythonExe = $null
+$savedEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    foreach ($cand in @("python3", "python", "py")) {
+        if (-not (Get-Command $cand -ErrorAction SilentlyContinue)) { continue }
+        & $cand --version 2>$null 1>$null
+        if ($LASTEXITCODE -eq 0) { $pythonExe = $cand; break }
+    }
+} finally {
+    $ErrorActionPreference = $savedEap
+}
+if (-not $pythonExe -and -not $ffmpegUpToDate) {
+    throw "Python 3 is required to build the AV1 decoder (dav1d, via meson). Install it from python.org, or run: winget install Python.Python.3"
+}
+$ninjaExe = Get-MTNinja
+if (-not $ninjaExe -and -not $ffmpegUpToDate) {
+    throw "ninja.exe not found: neither on PATH nor bundled with Visual Studio (Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja). dav1d is built with meson, which needs it."
+}
+
+# Builds dav1d as a static library with cl.exe (the VS environment is already
+# loaded) into $Prefix. /MD (b_vscrt=md) to match the FFmpeg DLLs it is linked
+# into. ARM64 assembly needs gas-preprocessor.pl exactly like FFmpeg's, so it
+# follows the same fallback: pure C when the tool is absent.
+function Build-Dav1d([string]$BuildDir, [string]$Prefix) {
+    $mesonPy = Join-Path $srcDir "meson-$mesonVersion\meson.py"
+    $dav1dSrc = Join-Path $srcDir "dav1d-$dav1dVersion"
+    $asmArgs = @()
+    if ($Platform -eq 'ARM64' -and -not (Get-Command gas-preprocessor.pl -ErrorAction SilentlyContinue)) {
+        $asmArgs = @("-Denable_asm=false")
+    }
+    $savedEap = $ErrorActionPreference
+    $savedCc = $env:CC
+    $savedCcLd = $env:CC_LD
+    $savedNinja = $env:NINJA
+    $savedPath = $env:PATH
+    $ErrorActionPreference = 'Continue'
+    try {
+        # Pin both tools by absolute path. MSYS2 also ships a coreutils
+        # link.exe; relying on a bare `link` lets Meson's MSVC sanity check
+        # pick that program in x64 cross-builds even after vcvarsall.
+        $vcCl = (Get-Command cl.exe -CommandType Application -ErrorAction Stop |
+                 Select-Object -First 1).Source
+        $vcBin = Split-Path -Parent $vcCl
+        $vcLink = Join-Path $vcBin "link.exe"
+        $vcLib = Join-Path $vcBin "lib.exe"
+        Require-File $vcLink
+        Require-File $vcLib
+        $env:PATH = "$vcBin;$env:PATH"
+        $env:CC = $vcCl
+        $env:CC_LD = $vcLink
+        $env:NINJA = $ninjaExe
+
+        $mesonMachineArgs = @()
+        $machineArch = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE', 'Machine')
+        if ($Platform -eq 'x64' -and $machineArch -eq 'ARM64') {
+            # Meson calls Python's platform.machine(), which describes this
+            # ARM64 host rather than cl.exe's x64 target. Without an explicit
+            # cross file dav1d generates ARM64 .obj files and then asks the x64
+            # linker to archive them. Keep x86 SIMD enabled by describing the
+            # actual target instead of papering over this with enable_asm=false.
+            New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
+            $crossFile = Join-Path $BuildDir "meson-x64-on-arm64.ini"
+            $clIni = $vcCl.Replace('\', '/')
+            $linkIni = $vcLink.Replace('\', '/')
+            $libIni = $vcLib.Replace('\', '/')
+            @"
+[binaries]
+c = '$clIni'
+c_ld = '$linkIni'
+ar = '$libIni'
+
+[host_machine]
+system = 'windows'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+"@ | Set-Content -LiteralPath $crossFile -Encoding ASCII
+            $mesonMachineArgs = @('--cross-file', $crossFile)
+        }
+        & $pythonExe $mesonPy setup (Join-Path $BuildDir "out") $dav1dSrc --backend=ninja `
+            "--prefix=$Prefix" --libdir=lib --buildtype=release --default-library=static -Db_vscrt=md `
+            -Denable_tools=false -Denable_tests=false -Denable_examples=false -Denable_docs=false `
+            @asmArgs @mesonMachineArgs
+        if ($LASTEXITCODE -ne 0) { throw "meson setup failed for dav1d" }
+        & $ninjaExe -C (Join-Path $BuildDir "out") -j $Jobs
+        if ($LASTEXITCODE -ne 0) { throw "dav1d build failed" }
+        & $ninjaExe -C (Join-Path $BuildDir "out") install
+        if ($LASTEXITCODE -ne 0) { throw "dav1d install failed" }
+    } finally {
+        $ErrorActionPreference = $savedEap
+        $env:CC = $savedCc
+        $env:CC_LD = $savedCcLd
+        $env:NINJA = $savedNinja
+        $env:PATH = $savedPath
+    }
+    # meson names a static library libdav1d.a on every platform; FFmpeg's msvc
+    # toolchain turns pkg-config's -ldav1d into dav1d.lib. Same bytes, both names.
+    $staticLib = Join-Path $Prefix "lib\libdav1d.a"
+    Require-File $staticLib
+    Copy-Item -Force $staticLib (Join-Path $Prefix "lib\dav1d.lib")
+    Require-File (Join-Path $Prefix "lib\pkgconfig\dav1d.pc")
+}
 
 # ==================== FFmpeg (built once per Platform) ====================
 
-if (-not $ffmpegUpToDate) {
+if (-not $ffmpegEnabled) {
+    Write-Host "FFmpeg disabled by MT_ENABLE_FFMPEG=0; building only libvpx/opus video codecs" -ForegroundColor Yellow
+} elseif (-not $ffmpegUpToDate) {
     Write-Host "`n=== Building FFmpeg ($Platform) ===" -ForegroundColor Cyan
 
     Remove-Item -Recurse -Force $ffmpegBuildDir, $ffmpegPrefix -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $ffmpegBuildDir, $ffmpegPrefix | Out-Null
+
+    $dav1dPrefix = Join-Path $ffmpegBuildDir "dav1d-install"
+    Build-Dav1d (Join-Path $ffmpegBuildDir "dav1d") $dav1dPrefix
+    $dav1dPkgConfigPosix = ConvertTo-MsysPath (Join-Path $dav1dPrefix "lib\pkgconfig")
 
     $ffmpegSrc = ConvertTo-MsysPath (Join-Path $srcDir "ffmpeg-$ffmpegVersion")
     $ffmpegBuildPosix = ConvertTo-MsysPath $ffmpegBuildDir
@@ -833,17 +1011,20 @@ if (-not $ffmpegUpToDate) {
 set -euo pipefail
 mkdir -p '$ffmpegBuildPosix'
 cd '$ffmpegBuildPosix'
-'$ffmpegSrc/configure' --prefix='$ffmpegPrefixPosix' \
+# PKG_CONFIG_LIBDIR REPLACES the search path: the dav1d found is the one just
+# built for this Platform, never one MSYS2 happens to have.
+export PKG_CONFIG_LIBDIR='$dav1dPkgConfigPosix'
+export PKG_CONFIG_PATH=''
+  '$ffmpegSrc/configure' --prefix='$ffmpegPrefixPosix' \
   --toolchain=msvc --arch=$ffmpegArch --target-os=win64 \
+  --extra-cflags=-MD --extra-ldflags=-DEFAULTLIB:MSVCRT \
   --enable-shared --disable-static --disable-programs --disable-doc \
   --disable-network --disable-everything \
   --enable-protocol=file \
-  --enable-demuxer=$(Policy-Csv $ffmpegDemuxers) \
-  --enable-decoder=$(Policy-Csv $ffmpegDecoders) \
-  --enable-parser=$(Policy-Csv $ffmpegParsers) \
+  $ffmpegComponentArgs \
+  --enable-libdav1d --pkg-config-flags=--static \
   --enable-d3d11va --enable-dxva2 \
-  --disable-encoders --disable-muxers --disable-filters --disable-bsfs \
-  --enable-bsf=hevc_mp4toannexb,h264_mp4toannexb,aac_adtstoasc \
+  --disable-encoders --disable-muxers --disable-filters \
   --disable-devices --disable-autodetect \
   $ffmpegModeConfigureArgs$ffmpegExtraConfigureArgs\
   2>&1 | tee configure.log
@@ -891,14 +1072,20 @@ $msysMake install 2>&1 | tee install.log
     # carry the withheld names in full mode, so the guard no longer picks
     # between two hand-written sets -- which is what it got wrong by picking
     # on the licence tier. Only the absence check is mode-specific.
-    Require-FfmpegExactSet $ffmpegBuildDir "DECODER" $ffmpegExpectedDecoders
-    Require-FfmpegExactSet $ffmpegBuildDir "PARSER" $ffmpegExpectedParsers
-    if ($ffmpegBuildMode -eq "commercial") {
+    # `full` is a superset by design; the policy lists are its floor.
+    Require-FfmpegLgplOnly $ffmpegBuildDir
+    if ($ffmpegBuildMode -eq "full") {
+        Require-FfmpegSuperset $ffmpegBuildDir "DECODER" $ffmpegExpectedDecoders
+        Require-FfmpegSuperset $ffmpegBuildDir "PARSER" $ffmpegExpectedParsers
+        Require-FfmpegSuperset $ffmpegBuildDir "DEMUXER" $ffmpegExpectedDemuxers
+    } else {
+        Require-FfmpegExactSet $ffmpegBuildDir "DECODER" $ffmpegExpectedDecoders
+        Require-FfmpegExactSet $ffmpegBuildDir "PARSER" $ffmpegExpectedParsers
         foreach ($dec in $ffmpegForbiddenDecodersCommercial) {
             Require-FfmpegDecoderDisabled $ffmpegBuildDir $dec
         }
+        Require-FfmpegExactSet $ffmpegBuildDir "DEMUXER" $ffmpegExpectedDemuxers
     }
-    Require-FfmpegExactSet $ffmpegBuildDir "DEMUXER" $ffmpegExpectedDemuxers
 
     # The object-file trace scan that stood here is GONE, as L4 (engine
     # 2e35fb25) said it would be and this file alone did not get. Three of its

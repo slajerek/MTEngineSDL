@@ -24,8 +24,11 @@
 //   * OpenDML (AVI 2.0, files over 2 GB, `indx`/`ix##` super-indices). The
 //     first RIFF chunk plays; later ones are not walked. Refusing the whole
 //     file would be worse, so it plays what it can and logs the rest.
-//   * H.264-in-AVI usually stores Annex-B with no `avcC`, which VideoToolbox
-//     will not take. Handled as a refusal with a named reason, not a guess.
+//   * H.264-in-AVI WITHOUT inline SPS/PPS. The usual H.264-in-AVI stores
+//     Annex-B with no `avcC` but with the parameter sets in the first
+//     keyframe; since 2026-10-17 the lane builds the avcC from those
+//     (MT_AnnexB::BuildAvcCFromAnnexB) and plays it. Only a file with no
+//     parameter sets anywhere is still refused, by name.
 //
 // The lane is tried AFTER the OS tier, so on Windows -- where Media
 // Foundation's own AVI source may well open the file -- the OS gets first
@@ -56,6 +59,8 @@ public:
 	bool Open(const char *filePath) override;
 	const SVideoInfo &Info() const override { return info; }
 	bool ReadVideoFrame(SDecodedVideoFrame &out) override;
+	// ReadVideoFrame without the precise-seek skip: one decoded frame.
+	bool ReadVideoFrameRaw(SDecodedVideoFrame &out);
 	bool ReadAudio(SDecodedAudio &out) override;
 	bool Seek(double seconds) override;
 	const std::string &GetErrorReason() const override { return errorReason; }
@@ -126,6 +131,18 @@ private:
 	std::vector<u8> annexBScratch;
 	int nalLengthSize = 4;
 	bool wantsAnnexB = false;
+	// H.264 that arrives as Annex-B with no avcC (the usual H.264-in-AVI):
+	// videoCodecConfig is then an avcC BUILT from the in-band SPS/PPS, and
+	// for a decoder that takes avcC framing every chunk is re-framed with
+	// 4-byte lengths (annexBToLengthPrefixed).
+	bool annexBInput = false;
+	// PRECISE SEEK (IVideoSource::Seek's contract): idx1 lands on the
+	// keyframe at or before the target; what precedes the target is decoded
+	// only so it can be, and dropped (ReadVideoFrame / ReadAudio). -1 = not
+	// skipping. Until 2026-10-17 the lane returned the keyframe itself.
+	double skipUntilPts = -1.0;
+	double audioSkipUntilPts = -1.0;
+	bool annexBToLengthPrefixed = false;
 
 	std::deque<SDecodedAudio> pendingAudio;
 	u64 audioFramesEmitted = 0;         // for the audio pts, in output frames

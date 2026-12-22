@@ -47,6 +47,9 @@ void CGuiViewSettings::OpenSettings()
 {
     settingsIsOpen = true;
     settingsJustOpened = true;
+    settingsPaneBeforeSearch = -1;
+    // A freshly opened window takes ImGui focus on its first frame.
+    settingsWindowFocused = true;
 }
 
 // Localized title for the visible label, stable id after "###" so the ImGui
@@ -173,6 +176,8 @@ void CGuiViewSettings::UpdateSelectionForSearch(bool searchChanged)
 
     if (settingsSearchResult.isActive)
     {
+        if (!settingsSearchWasActive)
+            settingsPaneBeforeSearch = settingsSelectedPane;
         if (searchChanged || !PaneIsVisible(settingsSelectedPane))
         {
             settingsSelectedPane = settingsSearchResult.autoSelectPaneIndex;
@@ -183,7 +188,11 @@ void CGuiViewSettings::UpdateSelectionForSearch(bool searchChanged)
 
     if (settingsSearchWasActive)
     {
-        settingsSelectedPane = 0;
+        // Back where the search began -- not the first pane, which threw the
+        // user out of whatever they had open before typing.
+        if (settingsPaneBeforeSearch >= 0 && settingsPaneBeforeSearch < (int)settingsPanes.size())
+            settingsSelectedPane = settingsPaneBeforeSearch;
+        settingsPaneBeforeSearch = -1;
         SettingsResetContentScrollNextFrame();
     }
     else if (!PaneIsVisible(settingsSelectedPane))
@@ -254,7 +263,10 @@ void CGuiViewSettings::RenderImGui()
         settingsJustOpened = false;
     }
 
-    ImGui::SetNextWindowSizeConstraints(ImVec2(480, 320), ImVec2(FLT_MAX, FLT_MAX));
+    // Sizes follow the font, so a larger UI scale or a longer language does
+    // not clip the sidebar labels or the Close button.
+    const float fontSize = ImGui::GetFontSize();
+    ImGui::SetNextWindowSizeConstraints(ImVec2(fontSize * 36.0f, fontSize * 24.0f), ImVec2(FLT_MAX, FLT_MAX));
 
     // PreRenderImGui does the ImGui::Begin (tagging the window with userData and
     // maintaining view bounds so the panel participates in mouse-event routing).
@@ -265,9 +277,19 @@ void CGuiViewSettings::RenderImGui()
     const bool wasActiveBeforeBuild = settingsSearchWasActive;
     CGuiViewSettings::BuildSearchResult(settingsPanes, settingsSearchBuf, settingsSearchResult);
 
+    settingsWindowFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+
+    const ImGuiStyle &style = ImGui::GetStyle();
     const float footerH = ImGui::GetFrameHeightWithSpacing();
-    const float sidebarW = 140.0f;
-    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float spacing = style.ItemSpacing.x;
+
+    // As wide as the longest pane name, within a tenth to a third of the window.
+    float labelsW = 0.0f;
+    for (const CGuiSettingsPane &pane : settingsPanes)
+        labelsW = std::max(labelsW, ImGui::CalcTextSize(pane.label.c_str(), NULL, true).x);
+    const float sidebarW = std::clamp(labelsW + style.WindowPadding.x * 2.0f + style.FramePadding.x * 2.0f,
+                                      fontSize * 8.0f,
+                                      std::max(fontSize * 8.0f, ImGui::GetContentRegionAvail().x / 3.0f));
 
     ImGui::BeginChild("##settings_sidebar", ImVec2(sidebarW, -footerH), ImGuiChildFlags_Borders);
     for (int paneIndex : settingsSearchResult.visiblePaneIndices)
@@ -276,6 +298,7 @@ void CGuiViewSettings::RenderImGui()
         if (ImGui::Selectable(label, settingsSelectedPane == paneIndex))
         {
             settingsSelectedPane = paneIndex;
+            settingsPaneBeforeSearch = -1;   // an explicit choice outlives the search
             SettingsResetContentScrollNextFrame();
         }
     }
@@ -299,8 +322,9 @@ void CGuiViewSettings::RenderImGui()
     }
     ImGui::EndChild();
 
-    const float btnW = 120.0f;
-    const float searchW = std::max(160.0f, ImGui::GetContentRegionAvail().x - btnW - spacing);
+    const float btnW = std::max(fontSize * 7.0f,
+                                ImGui::CalcTextSize(SettingsGetCloseLabel(), NULL, true).x + style.FramePadding.x * 2.0f);
+    const float searchW = std::max(fontSize * 10.0f, ImGui::GetContentRegionAvail().x - btnW - spacing);
     ImGui::SetNextItemWidth(searchW);
     bool searchChanged = ImGui::InputTextWithHint("##settings_search",
                                                    SettingsGetSearchPlaceholder(),

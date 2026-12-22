@@ -34,6 +34,7 @@ void ExtractWebPIccProfile(CImageData *img, const uint8_t *fileData, size_t file
 
 bool CImageData::LoadWebP(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     FILE *f = SYS_FopenUtf8(fileName, "rb");
     if (!f)
     {
@@ -122,6 +123,7 @@ bool CImageData::LoadWebP(const char *fileName)
 
 bool CImageData::LoadWebP(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     LOGError("CImageData::LoadWebP: WebP not supported on this build (%s)", fileName);
     return false;
 }

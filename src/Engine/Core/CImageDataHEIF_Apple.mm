@@ -180,6 +180,7 @@ bool CImageData::LoadWithImageIO_AppleHDR(const char *fileName)
     }
 
     this->DeallocImage();
+    ResetDecodeScaleOutputs();   // D-1 lifecycle; fail-closed, so only when pixels are committed
     this->width      = (int)w;
     this->height     = (int)h;
     this->type       = IMG_TYPE_RGBA_16F;
@@ -216,6 +217,7 @@ bool CImageData::LoadWithImageIO_AppleHDR(const char *fileName)
 
 bool CImageData::LoadWithImageIO_Apple(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     NSURL *url = [NSURL fileURLWithPath:
         [NSString stringWithUTF8String:fileName]];
     NSDictionary *opts = @{(__bridge NSString *)kCGImageSourceShouldCache: @NO};
@@ -330,4 +332,21 @@ bool CImageData::LoadWithImageIO_Apple(const char *fileName)
     }
     return true;
 }
+// What ImageIO decodes on this machine, as Uniform Type Identifiers. The list
+// is the OS's own answer -- macOS 14 added JPEG XL, for instance -- so the
+// engine never claims a format the running system cannot read.
+void CImageData::QueryPlatformDecoderIdentifiers(std::vector<std::string> &out)
+{
+    out.clear();
+    @autoreleasepool
+    {
+        CFArrayRef ids = CGImageSourceCopyTypeIdentifiers();
+        if (ids == NULL)
+            return;
+        for (NSString *uti in (__bridge NSArray *)ids)
+            out.push_back(std::string(uti.UTF8String));
+        CFRelease(ids);
+    }
+}
+
 #endif // MACOS / __APPLE__

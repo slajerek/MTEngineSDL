@@ -19,10 +19,14 @@ public:
     std::string        label;
     std::function<void()> action;
     CSlrKeyboardShortcut *shortcut = nullptr;
+    // A display-only key (arrows, Return, ...): the glyph to show, installed
+    // as the key equivalent only while a menu is being tracked. nil otherwise.
+    NSString          *trackingKeyEquivalent = nil;
     bool enabled = true;
     bool checked = false;
     bool visible = true;
 
+    ~CMTMenuItemMacOS() override;
     void SetLabel(const char *lbl) override;
     void SetEnabled(bool v) override;
     void SetChecked(bool v) override;

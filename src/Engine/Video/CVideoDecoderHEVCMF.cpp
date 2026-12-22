@@ -1167,6 +1167,23 @@ bool CVideoDecoderHEVCMF::DecodePacket(const SVideoPacket *pkt, SDecodedVideoFra
 	errorReason.clear();
 
 	std::unique_lock<std::mutex> lock(pipeline->mtx);
+
+	// Measured on Windows (2026-10-21, a Parallels ARM64 VM with no working
+	// hardware/MF decode for this codec): neither timeout below used to latch
+	// anything, so a pipeline that could never produce a sample failed this
+	// ONE call after ~20s but was tried again, identically, by the very next
+	// DecodePacket() -- a caller pulling frames in a loop (CVideoSourceFlv::
+	// ReadVideoFrame, up to 400 times in CTestFlvLane) re-paid the full 20s
+	// EVERY iteration, turning "this cannot work" into an hours-long hang
+	// instead of one fast failure. `sourceError` already means exactly that
+	// ("this pipeline is done, async or otherwise") to the two waits below;
+	// checking it here, before either, is what makes it stick for every call
+	// after the first.
+	if (pipeline->sourceError)
+	{
+		errorReason = "HEVC decode pipeline already failed: " + pipeline->asyncErrorReason;
+		return false;
+	}
 	if (pipeline->shutdown)
 	{
 		errorReason = "decode pipeline already shut down";
@@ -1211,6 +1228,10 @@ bool CVideoDecoderHEVCMF::DecodePacket(const SVideoPacket *pkt, SDecodedVideoFra
 	if (pipeline->shutdown || !consumed)
 	{
 		errorReason = "HEVC push source did not accept the packet in time";
+		// Latch it: a push source that cannot accept ONE packet within the
+		// bound has nothing that is going to change by the next call either,
+		// and without this every later DecodePacket() re-pays the same wait.
+		if (!consumed) { pipeline->sourceError = true; pipeline->asyncErrorReason = errorReason; }
 		return false;
 	}
 	if (pipeline->sourceError)
@@ -1253,6 +1274,12 @@ bool CVideoDecoderHEVCMF::DecodePacket(const SVideoPacket *pkt, SDecodedVideoFra
 	if (!progressed)
 	{
 		errorReason = "timed out waiting for HEVC decode pipeline output";
+		// Same latch as the first wait's timeout above: a Session that has not
+		// produced a sample within the bound (no hardware/MF decode available
+		// for this codec on this machine, most likely) is not going to produce
+		// one on the next call either.
+		pipeline->sourceError = true;
+		pipeline->asyncErrorReason = errorReason;
 		return false;
 	}
 

@@ -363,6 +363,15 @@ Write-Host "`n=== Building MTEngineSDL dependencies ($Platform $Configuration $C
 if ($LASTEXITCODE -ne 0) { Write-Error "MTEngineSDL dependency build failed"; exit 1 }
 }
 
+$outDir = "$appDir\platform\Windows\bin\$Platform\$Configuration"
+if ($Tier -eq 'commercial' -and (Test-Path $outDir)) {
+    # The dev and commercial tiers intentionally share the VS output path, but
+    # their runtime DLL sets differ.  Remove the previous tier's payload before
+    # compiling so the no-FFmpeg store scan cannot mistake stale dev DLLs for
+    # dependencies of the commercial build.
+    Get-ChildItem $outDir -Force | Remove-Item -Recurse -Force
+}
+
 Write-Host "`n=== Building MTEngineSDL ($Platform $Configuration $Compiler) ===" -ForegroundColor Cyan
 & $msbuild "$mtDir\platform\Windows\MTEngineSDL.sln" `
     /t:MTEngineSDL `
@@ -376,7 +385,6 @@ Write-Host "`n=== Building $appName ($Platform $Configuration $Compiler) ===" -F
     @toolsetArgs @mtCapsArgs @modeArgs $jobsArg @mpArgs /v:minimal /nologo
 if ($LASTEXITCODE -ne 0) { Write-Error "$appName build failed"; exit 1 }
 
-$outDir = "$appDir\platform\Windows\bin\$Platform\$Configuration"
 $exe    = Join-Path $outDir $conf['MT_WINDOWS_EXE']
 if (-not (Test-Path $exe)) { Write-Error "Build completed but executable not found at $exe"; exit 1 }
 Write-Host "`n=== Build successful ===" -ForegroundColor Green

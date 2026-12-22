@@ -46,6 +46,8 @@ enum MTThemeToken : int
 	MTThemeToken_Surface = 0,     // neutral[ 1]  window/page background
 	MTThemeToken_SurfaceRaised,   // neutral[ 2]  controls, frames, table rows
 	MTThemeToken_SurfaceOverlay,  // neutral[ 3]  popups, menus, tooltips
+	MTThemeToken_SurfaceHover,    // neutral[ 4]  a hovered control -- one step
+	                              //              PAST Overlay, so it shows in a popup
 	MTThemeToken_BorderSubtle,    // neutral[ 5]  decorative separators
 	MTThemeToken_BorderStrong,    // neutral[ 7]  meaningful component boundaries
 	MTThemeToken_TextDisabled,    // neutral[ 6]
@@ -66,6 +68,7 @@ inline const char *MT_ThemeTokenName(MTThemeToken token)
 	case MTThemeToken_Surface:        return "Surface";
 	case MTThemeToken_SurfaceRaised:  return "SurfaceRaised";
 	case MTThemeToken_SurfaceOverlay: return "SurfaceOverlay";
+	case MTThemeToken_SurfaceHover:   return "SurfaceHover";
 	case MTThemeToken_BorderSubtle:   return "BorderSubtle";
 	case MTThemeToken_BorderStrong:   return "BorderStrong";
 	case MTThemeToken_TextDisabled:   return "TextDisabled";

@@ -54,14 +54,17 @@ public:
 	// PASS. A test that cannot run must fail, not quietly succeed.
 	virtual bool ReadTexturePixelsFloat(void *texture, int w, int h, float *outRGBA) override;
 	virtual bool ImageNeedsSamplerOverride(CSlrImage *image) override;
-	virtual void QueueSamplerForImage(CSlrImage *image) override;
-	virtual void QueueDefaultSampler() override;
+	virtual void QueueSamplerForImage(CSlrImage *image, ImDrawList *drawList = NULL) override;
+	virtual void QueueDefaultSampler(ImDrawList *drawList = NULL) override;
 	virtual CRenderTarget *CreateRenderTarget() override;
 	virtual CVideoYUVConverter *CreateVideoYUVConverter() override;
 
 	virtual void *CreatePlaneTexture(int width, int height, int channels, int bytesPerChannel) override;
 	virtual void UpdatePlaneTexture(void *tex, const void *data, int width, int height, int stride) override;
+	virtual void SetPlaneTextureNearest(void *tex, bool nearest) override;
+	virtual bool QueryPlaneTextureNearest(void *tex, bool &outNearest) override;
 	virtual void DeletePlaneTexture(void *tex) override;
+	virtual void DeletePlaneTextureLate(void *tex) override;
 
 	virtual void *CreateLutTexture3D(int edge) override;
 	virtual void UpdateLutTexture3D(void *tex, const void *data, int edge) override;

@@ -26,6 +26,7 @@
 #include "SYS_Funct.h"
 #include "VID_Main.h"
 #include "MT_API.h"
+#include "MT_SettingsMigration.h"
 
 #include <gtk/gtk.h>
 #include <pwd.h>
@@ -101,8 +102,7 @@ void SYS_InitFileSystem()
 	}
 
 	const char *settingsFolderName = MT_GetSettingsFolderName();
-
-	gPathToSettings = new char[PATH_MAX];
+	std::filesystem::path settingsPath;
 	// MT_SETTINGS_DIR redirects the settings folder wholesale. An automated
 	// run MUST use it -- the app rewrites layouts/imgui.ini/settings on every
 	// shutdown, so a test run pointed at the real folder overwrites the user's
@@ -110,27 +110,23 @@ void SYS_InitFileSystem()
 	const char *settingsDirOverride = getenv("MT_SETTINGS_DIR");
 	if (settingsDirOverride != NULL && settingsDirOverride[0] != 0)
 	{
-		size_t len = strlen(settingsDirOverride);
-		bool endsWithSlash = (len > 0 && settingsDirOverride[len - 1] == '/');
-		snprintf(gPathToSettings, PATH_MAX, "%s%s", settingsDirOverride, endsWithSlash ? "" : "/");
+		settingsPath = std::filesystem::u8path(settingsDirOverride);
+		std::error_code ec;
+		std::filesystem::create_directories(settingsPath, ec);
+		chmod(settingsPath.c_str(), S_IRWXU);
 		LOGD("pathToSettings redirected by MT_SETTINGS_DIR");
 	}
 	else
 	{
-		sprintf(gPathToSettings, "%s/.%s/", homeDir, settingsFolderName);
+		settingsPath = MT_ResolveSettingsDirectory(
+			std::filesystem::path(homeDir) / ("." + std::string(settingsFolderName)));
 	}
+	settingsPath /= "";
+	std::string settingsPathUtf8 = settingsPath.string();
+	gPathToSettings = strdup(settingsPathUtf8.c_str());
 	LOGD("pathToSettings=%s", gPathToSettings);
 	gCPathToSettings = gPathToSettings;
 	gUTFPathToSettings = new CSlrString(gCPathToSettings);
-
-	struct stat st = {0};
-	if (stat(gCPathToSettings, &st) == -1)
-	{
-		LOGD("create settings folder: %s", gCPathToSettings);
-	    int result = mkdir(gCPathToSettings, S_IRUSR | S_IWUSR | S_IXUSR);
-
-	    LOGD("result=%d", result);
-	}
 }
 
 char *SYS_GetPathToDocuments()

@@ -1,5 +1,7 @@
 #pragma once
 
+#if MT_ENABLE_IMGUI_TEST_ENGINE
+
 struct ImGuiTestEngine;
 
 // imgui_test_engine tests for CMarkdownLiveEditor through CGuiViewMarkdownEditor.
@@ -8,3 +10,5 @@ struct ImGuiTestEngine;
 // drive it with real mouse and keyboard events, so what passes here is what a
 // user gets.
 void RegisterMarkdownEditorTests(ImGuiTestEngine *engine);
+
+#endif // MT_ENABLE_IMGUI_TEST_ENGINE

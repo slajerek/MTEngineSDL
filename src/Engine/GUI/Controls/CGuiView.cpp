@@ -1615,7 +1615,27 @@ void CGuiView::PreRenderImGui()
 		if (fullScreenArea.x < 1.0f) fullScreenArea.x = 1.0f;
 		if (fullScreenArea.y < 1.0f) fullScreenArea.y = 1.0f;
 
-		CalcAspectRatio(aspectRatio, fullScreenArea, &realFullScreenPos, &realFullScreenSize);
+		// An app that reserves insets wants the solved rect to TILE the reduced
+		// area -- a strip band at an edge, a split half -- not to be aspect-
+		// letterboxed INSIDE that area, which would shrink it and leave dead
+		// bands along the reserved edges (compare 2-up, 2026-11-10: a 16:9
+		// letterbox in a ~1:1 half dropped the candidate photo's pane from
+		// full-height to 563 px). No insets: the legacy letterbox-to-aspect
+		// solve, byte-identical for every host that never asks for one.
+		bool hasFullScreenInsets = (fullScreenInsetLeft + fullScreenInsetRight
+		                          + fullScreenInsetTop  + fullScreenInsetBottom) > 0.0f;
+		if (hasFullScreenInsets)
+		{
+			// Relative to the area: the += below turns this into the area's
+			// own origin, same convention CalcAspectRatio answers in.
+			realFullScreenPos.x = 0.0f;
+			realFullScreenPos.y = 0.0f;
+			realFullScreenSize = fullScreenArea;
+		}
+		else
+		{
+			CalcAspectRatio(aspectRatio, fullScreenArea, &realFullScreenPos, &realFullScreenSize);
+		}
 		realFullScreenPos.x += fullScreenInsetLeft;
 		realFullScreenPos.y += fullScreenInsetTop;
 

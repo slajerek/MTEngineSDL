@@ -26,6 +26,7 @@
 // availability API below.
 bool CImageData::LoadHEIF(const char *fileName)
 {
+	ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
 #if defined(MACOS) || defined(__APPLE__)
 	return LoadWithImageIO_Apple(fileName);
 #elif defined(WIN32) || defined(_WIN32)

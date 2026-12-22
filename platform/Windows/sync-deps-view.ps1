@@ -50,6 +50,12 @@ if ($stores.Count -eq 0) {
 }
 
 New-Item -ItemType Directory -Force -Path $OutLibDir | Out-Null
+if ($env:MT_ENABLE_FFMPEG -eq '0') {
+    # A caps-keyed view may have been populated by an earlier failed/retried
+    # build before FFmpeg was disabled.  Copy-only syncing would preserve its
+    # DLLs and make the commercial no-FFmpeg scan fail on stale files.
+    Remove-Item -Recurse -Force (Join-Path $OutLibDir 'ffmpeg') -ErrorAction SilentlyContinue
+}
 $copied = 0
 $missing = @()
 foreach ($s in $stores) {

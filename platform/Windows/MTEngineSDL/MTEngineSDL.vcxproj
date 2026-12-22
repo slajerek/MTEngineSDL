@@ -103,8 +103,12 @@
     <ClCompile Include="..\..\..\src\Engine\Core\Net\NET_Main.cpp" />
     <ClCompile Include="..\..\..\src\Engine\Core\Pool\CPool.cpp" />
     <ClCompile Include="..\..\..\src\Engine\Core\Render\CRenderBackend.cpp" />
-    <ClCompile Include="..\..\..\src\Engine\Tests\CTestProcessSpawner.cpp" />
-    <ClInclude Include="..\..\..\src\Engine\Tests\CTestProcessSpawner.h" />
+    <ClCompile Include="..\..\..\src\Engine\Tests\CTestStoreVideoFormats.cpp" />
+    <ClInclude Include="..\..\..\src\Engine\Tests\CTestStoreVideoFormats.h" />
+    <ClCompile Include="..\..\..\src\Engine\Tests\CTestFlvLane.cpp" />
+    <ClInclude Include="..\..\..\src\Engine\Tests\CTestFlvLane.h" />
+    <ClCompile Include="..\..\..\src\Engine\Video\CVideoSourceFlv.cpp" />
+    <ClInclude Include="..\..\..\src\Engine\Video\CVideoSourceFlv.h" />
     <ClCompile Include="..\..\..\src\Engine\Markdown\CMarkdownLiveEditorToolbar.cpp" />
     <ClCompile Include="..\..\..\src\Engine\Markdown\CMarkdownLiveEditorWord.cpp" />
     <ClCompile Include="..\..\..\src\Engine\Markdown\CMarkdownEditorBindings.cpp" />
@@ -123,6 +127,8 @@
     <ClInclude Include="..\..\..\src\Engine\Markdown\CMarkdownDocument.h" />
     <ClInclude Include="..\..\..\src\Engine\Tests\CTestMenuBarMode.h" />
     <ClCompile Include="..\..\..\src\Engine\Tests\CTestMenuBarMode.cpp" />
+    <ClCompile Include="..\..\..\src\Engine\Tests\CTestProcessSpawner.cpp" />
+    <ClInclude Include="..\..\..\src\Engine\Tests\CTestProcessSpawner.h" />
     <ClCompile Include="..\..\..\src\Engine\Core\Render\VID_GainMapDraw.cpp" />
     <ClInclude Include="..\..\..\src\Engine\Core\Render\VID_GainMapDraw.h" />
     <ClInclude Include="..\..\..\src\Engine\Core\Render\CGainMapShader.h" />
@@ -205,6 +211,7 @@
     <ClCompile Include="..\..\..\src\Engine\Core\SYS_PauseResume.cpp" />
     <ClCompile Include="..\..\..\src\Engine\Core\SYS_PIPE.cpp" />
     <ClCompile Include="..\..\..\src\Engine\Core\SYS_Startup.cpp" />
+    <ClCompile Include="..\..\..\src\Engine\Core\MT_SettingsMigration.cpp" />
     <ClCompile Include="..\..\..\src\Engine\Core\SYS_Threading.cpp" />
     <ClCompile Include="..\..\..\src\Engine\Core\VID_Fonts.cpp" />
     <ClCompile Include="..\..\..\src\Engine\Funct\CFeatureConfig.cpp" />
@@ -700,6 +707,7 @@
     <ClInclude Include="..\..\..\src\Engine\Core\SYS_PauseResume.h" />
     <ClInclude Include="..\..\..\src\Engine\Core\SYS_PIPE.h" />
     <ClInclude Include="..\..\..\src\Engine\Core\SYS_Startup.h" />
+    <ClInclude Include="..\..\..\src\Engine\Core\MT_SettingsMigration.h" />
     <ClInclude Include="..\..\..\src\Engine\Core\SYS_Threading.h" />
     <ClInclude Include="..\..\..\src\Engine\Core\SYS_Types.h" />
     <ClInclude Include="..\..\..\src\Engine\Core\VID_Fonts.h" />

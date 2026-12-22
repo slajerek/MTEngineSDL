@@ -19,6 +19,7 @@
 #include "CSlrString.h"
 #include "CSlrDate.h"
 #include "MT_API.h"
+#include "MT_SettingsMigration.h"
 
 #include "VID_Main.h"
 #include "SYS_Funct.h"
@@ -126,16 +127,22 @@ void SYS_InitFileSystem()
 	{
 		directoryURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:settingsDirOverride] isDirectory:YES];
 		NSLog(@"Settings folder redirected by MT_SETTINGS_DIR to: %@", [directoryURL path]);
+		[[NSFileManager defaultManager] createDirectoryAtURL:directoryURL withIntermediateDirectories:YES
+			attributes:@{NSFilePosixPermissions: @0700} error:&error];
 	}
 	else
 	{
 		paths = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES);		//NSApplicationSupportDirectory,
 		NSString *settingsDirectory = [paths firstObject];
 		directoryURL = [NSURL fileURLWithPath:[settingsDirectory stringByAppendingPathComponent:bundleId] isDirectory:YES];
+		std::filesystem::path resolved = MT_ResolveSettingsDirectory(
+			std::filesystem::path([[directoryURL path] fileSystemRepresentation]));
+		directoryURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:resolved.string().c_str()] isDirectory:YES];
 	}
 	
 //	NSLog(@"Create settings folder at: %@", directoryURL);
-	[[NSFileManager defaultManager] createDirectoryAtURL:directoryURL withIntermediateDirectories:YES attributes:nil error:&error];
+	[[NSFileManager defaultManager] createDirectoryAtURL:directoryURL withIntermediateDirectories:YES
+		attributes:@{NSFilePosixPermissions: @0700} error:&error];
 	
 	gOSPathToSettings = [[NSString alloc] initWithFormat:@"%@/", [directoryURL path]];
 

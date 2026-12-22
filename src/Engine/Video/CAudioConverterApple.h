@@ -55,11 +55,17 @@ public:
 	// a genuine decode failure.
 	bool DecodePacket(const u8 *data, int size, std::vector<s16> &outPCM);
 
+	// The largest packet, in frames per channel, DecodePacket must hold.
+	// 4096 covers AAC/MP3/AC-3; a FLAC block can be up to 65535 and its
+	// STREAMINFO says how large this stream's are.
+	void SetMaxFramesPerPacket(u32 frames) { maxFramesPerPacket = frames > 4096 ? frames : 4096; }
+
 	int GetOutputChannels() const   { return outputChannels; }
 	u32 GetOutputSampleRate() const { return outputSampleRate; }
 	const std::string &GetErrorReason() const { return errorReason; }
 
 private:
+	u32 maxFramesPerPacket = 4096;
 	AudioConverterRef converter = nullptr;
 	std::string errorReason;
 	int outputChannels = 0;

@@ -8,6 +8,7 @@
 #include "ERenderTextureFormat.h"
 
 class CSlrImage;
+struct ImDrawList;
 class CRenderTarget;
 class CMaskedTileShader;
 class CGainMapShader;
@@ -295,20 +296,55 @@ public:
 	// Queue a draw callback establishing the right filtering for `image`, and
 	// (the second) restoring what ImGui expects afterwards. Called only around
 	// images for which ImageNeedsSamplerOverride() returned true.
-	virtual void QueueSamplerForImage(CSlrImage *image) {}
-	virtual void QueueDefaultSampler() {}
+	//
+	// `drawList` is the list the image is drawn into; NULL means the current
+	// window's (ImGui::GetWindowDrawList()), which is what the engine's Blit*
+	// use. A caller drawing into another list -- the foreground list, a child's
+	// -- must pass it: a callback queued on a DIFFERENT list than the draw never
+	// reaches that draw, and the image silently samples linear.
+	virtual void QueueSamplerForImage(CSlrImage *image, ImDrawList *drawList = NULL) {}
+	virtual void QueueDefaultSampler(ImDrawList *drawList = NULL) {}
 	virtual CVideoYUVConverter *CreateVideoYUVConverter() { return NULL; }
 
 	// ---------------------------------------------------------------------
 	// Video plane textures. Handles use the same void* convention CSlrImage
 	// uses -- never GLuint, which is 32-bit and would truncate an
-	// id<MTLTexture>. `channels` is 1 or 2; `bytesPerChannel` is 1 for 8-bit
-	// planes and 2 for the 10-bit ones (which carry 0..1023 in 16 bits).
+	// id<MTLTexture>. `channels` is 1, 2 or 4; `bytesPerChannel` is 1 for
+	// 8-bit planes and 2 for the 10-bit ones (which carry 0..1023 in 16 bits).
+	// 4 channels is RGBA8 only (bytesPerChannel 1; anything else returns
+	// NULL): a whole display-ready frame, the RGBA frame path of CVideoPlayer
+	// (RG-2), which hands that texture straight to ImGui. `stride` is always a
+	// BYTE stride.
 	// ---------------------------------------------------------------------
 
 	virtual void *CreatePlaneTexture(int width, int height, int channels, int bytesPerChannel) { return NULL; }
 	virtual void UpdatePlaneTexture(void *tex, const void *data, int width, int height, int stride) {}
 	virtual void DeletePlaneTexture(void *tex) {}
+
+	// The MAGNIFICATION filter of a plane texture: nearest (true) or linear
+	// (false, CreatePlaneTexture's default; minification stays linear).
+	// Meaningful only where the filter is PER-TEXTURE state (OpenGL): there a
+	// non-linear CSlrImage draws through the texture's own filter
+	// (QueueSamplerForImage), so an RGBA frame texture shown through an
+	// adapter with linearScaling == false must carry GL_NEAREST itself.
+	// Metal and D3D11 choose the filter per DRAW from the image's
+	// linearScaling and need nothing here -- the default is a no-op.
+	virtual void SetPlaneTextureNearest(void *tex, bool nearest) { (void)tex; (void)nearest; }
+	// Reads that per-texture state back (tests): false = this backend keeps no
+	// per-texture filter (Metal, D3D11) and outNearest is untouched.
+	virtual bool QueryPlaneTextureNearest(void *tex, bool &outNearest) { (void)tex; (void)outNearest; return false; }
+
+	// LATE release of a plane texture whose handle has ESCAPED -- into an
+	// ImGui draw list (recorded this frame, executed at present) or a frame
+	// still in flight on the GPU. DeletePlaneTexture() frees immediately,
+	// which is right for the YUV planes only the converter samples and wrong
+	// for a texture handed out through CVideoPlayer::GetRGBATexture(): Metal
+	// would bind a released object (AGX crash), GL a deleted name, D3D11 a
+	// dangling SRV. Each backend defers the way its render target already
+	// does (Metal parks it, GL posts it to VID_PostDeleteGLTexture, D3D11
+	// releases it a few presents later). The default is immediate, for a
+	// backend that has no draw list to outlive.
+	virtual void DeletePlaneTextureLate(void *tex) { DeletePlaneTexture(tex); }
 
 	// The CM-E display LUT is a 3D texture and the 2D plane methods cannot carry
 	// it. Without these a Metal video path would either keep GL calls that

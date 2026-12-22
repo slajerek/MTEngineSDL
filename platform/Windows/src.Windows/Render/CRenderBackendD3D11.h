@@ -138,13 +138,14 @@ public:
 	// render_backend_nearest_magnification test -- which asserts on EVERY
 	// backend -- fails.
 	virtual bool ImageNeedsSamplerOverride(CSlrImage *image) override;
-	virtual void QueueSamplerForImage(CSlrImage *image) override;
-	virtual void QueueDefaultSampler() override;
+	virtual void QueueSamplerForImage(CSlrImage *image, ImDrawList *drawList = NULL) override;
+	virtual void QueueDefaultSampler(ImDrawList *drawList = NULL) override;
 
 	// --- video plane / LUT textures ---------------------------------------
 	virtual void *CreatePlaneTexture(int width, int height, int channels, int bytesPerChannel) override;
 	virtual void UpdatePlaneTexture(void *tex, const void *data, int width, int height, int stride) override;
 	virtual void DeletePlaneTexture(void *tex) override;
+	virtual void DeletePlaneTextureLate(void *tex) override;
 	virtual void *CreateLutTexture3D(int edge) override;
 	virtual void UpdateLutTexture3D(void *tex, const void *data, int edge) override;
 	virtual void DeleteLutTexture3D(void *tex) override;

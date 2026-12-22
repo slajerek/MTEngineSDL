@@ -75,6 +75,32 @@ fixed path -- which is exactly what `$MT_CAPS_LIBS_DIR` no longer has.
 
 The script verifies the final archive is universal `arm64` + `x86_64` and contains the VPX/Opus symbols used by `CVideoPlayer`.
 
+### What the FFmpeg dylibs contain, per mode (2026-10-16)
+
+The FFmpeg policy lives in `tools/mtcaps/vocabulary.json` (`MT_CAP_VIDEO_PLAYBACK.ffmpeg`) and reaches
+the script as `MT_FFMPEG_DECODERS` / `_PARSERS` / `_DEMUXERS` / `_DECODERS_WITHHELD` plus
+`MT_FFMPEG_BUILD_MODE`. The two modes treat those lists differently:
+
+| Mode | Who gets it | Components | Guard |
+|---|---|---|---|
+| `commercial` | every DISTRIBUTED build (store and public/free tier) | exactly the listed demuxers, decoders and parsers, three bitstream filters | `require_ffmpeg_exact_set` + withheld decoders confirmed absent + symbol scan |
+| `full` | `MT_PRIVATE_BUILD=1` only (never distributed) | every demuxer, decoder, parser and bitstream filter FFmpeg has, plus the system zlib | `require_ffmpeg_superset`: the lists are a floor |
+
+Both modes: decode-only (no encoders, muxers, filters, devices or network protocols; only the `file`
+protocol), and LGPL only -- `require_ffmpeg_lgpl_only` asserts `CONFIG_GPL 0` and `CONFIG_NONFREE 0`.
+In numbers, `full` is about 350 demuxers and 510 decoders against `commercial`'s 7 and 21.
+
+**AV1 is dav1d, in both modes.** FFmpeg's own `av1` decoder is hardware-only, so the script builds
+dav1d 1.5.1 (BSD-2, royalty-free codec) as a static library per arch and configures FFmpeg with
+`--enable-libdav1d`; it ends up inside `libavcodec`, not as a file of its own. dav1d is built with
+meson, which runs from its pinned release tarball (`python3 meson.py`) -- never installed. The script
+asks for `ninja`, `pkg-config` and `python3` up front, next to `nasm`. `PKG_CONFIG_LIBDIR` is pinned
+to the arch's own prefix so a Homebrew or MacPorts dav1d can never be found.
+
+The trigger was a folder of Flash videos saved as `.avi`: they played in `ffmpeg` and failed in the
+app with "cannot open container", because the private build had exactly the seven demuxers the store
+build has.
+
 ## Headers
 
 the game app and engine video sources continue to include the checked-in headers from:

@@ -6,7 +6,8 @@
 #include "DBG_Log.h"
 #include <cstring>
 
-bool CAudioDecoderCompressedApple::Init(EMediaCodecId codec, u32 sampleRate, int channels)
+bool CAudioDecoderCompressedApple::Init(EMediaCodecId codec, u32 sampleRate, int channels,
+										const u8 *config, size_t configSize)
 {
 	converter.Teardown();
 	carry.clear();
@@ -20,6 +21,11 @@ bool CAudioDecoderCompressedApple::Init(EMediaCodecId codec, u32 sampleRate, int
 		case EMediaCodecId::MP3: formatID = kAudioFormatMPEGLayer3; framesPerPacket = 1152; break;
 		case EMediaCodecId::MP2: formatID = kAudioFormatMPEGLayer2; framesPerPacket = 1152; break;
 		case EMediaCodecId::AC3: formatID = kAudioFormatAC3;        framesPerPacket = 1536; break;
+		// 1536 = six audio blocks, what every encoder writes for a video's
+		// track (numblkscod 3). Shorter E-AC-3 frames exist but come from
+		// broadcast splicers, not from files people keep.
+		case EMediaCodecId::EAC3: formatID = kAudioFormatEnhancedAC3; framesPerPacket = 1536; break;
+		case EMediaCodecId::FLAC: formatID = kAudioFormatFLAC; break;   // block size from STREAMINFO, below
 		default:
 			errorReason = "CAudioDecoderCompressedApple: unsupported codec";
 			return false;
@@ -37,7 +43,41 @@ bool CAudioDecoderCompressedApple::Init(EMediaCodecId codec, u32 sampleRate, int
 	inASBD.mChannelsPerFrame = (UInt32)channels;
 	inASBD.mFramesPerPacket = framesPerPacket;
 
-	// No magic cookie: none of these formats has out-of-band configuration.
+	if (codec == EMediaCodecId::FLAC)
+	{
+		// FLAC is the one with out-of-band configuration. The ASBD and cookie
+		// are what AudioFile itself reports for a .flac (measured, macOS 15):
+		// frames per packet = the maximum block size, the bit depth in
+		// mFormatFlags as the Apple Lossless source-depth flags, and the
+		// `dfLa` box as the cookie.
+		MT_AudioFrames::SFlacStreamInfo si;
+		if (!MT_AudioFrames::ParseFlacStreamInfo(config, configSize, si))
+		{
+			errorReason = "CAudioDecoderCompressedApple: FLAC without a readable STREAMINFO";
+			return false;
+		}
+		inASBD.mSampleRate = (Float64)si.sampleRate;
+		inASBD.mChannelsPerFrame = (UInt32)si.channels;
+		inASBD.mFramesPerPacket = si.maxBlockSize;
+		switch (si.bitsPerSample)
+		{
+			case 16: inASBD.mFormatFlags = kAppleLosslessFormatFlag_16BitSourceData; break;
+			case 20: inASBD.mFormatFlags = kAppleLosslessFormatFlag_20BitSourceData; break;
+			case 24: inASBD.mFormatFlags = kAppleLosslessFormatFlag_24BitSourceData; break;
+			case 32: inASBD.mFormatFlags = kAppleLosslessFormatFlag_32BitSourceData; break;
+			default: break;
+		}
+		const std::vector<u8> cookie = MT_AudioFrames::BuildFlacDfLaCookie(si);
+		converter.SetMaxFramesPerPacket(si.maxBlockSize);
+		if (!converter.Init(inASBD, cookie.data(), (int)cookie.size()))
+		{
+			errorReason = converter.GetErrorReason();
+			return false;
+		}
+		return true;
+	}
+
+	// No magic cookie: none of the others has out-of-band configuration.
 	// Everything the decoder needs is in each frame's own header.
 	if (!converter.Init(inASBD, NULL, 0))
 	{
@@ -81,7 +121,22 @@ bool CAudioDecoderCompressedApple::DecodeChunk(const u8 *data, int size, std::ve
 		avail = joined.size();
 	}
 
-	const bool isAc3 = (codecId == EMediaCodecId::AC3);
+	// FLAC: the container frames it (a Matroska block is one FLAC frame), and
+	// a FLAC frame header has no length field to resynchronise by, so the
+	// chunk goes to the decoder whole.
+	if (codecId == EMediaCodecId::FLAC)
+	{
+		if (!converter.DecodePacket(data, size, outPCM))
+		{
+			errorReason = converter.GetErrorReason();
+			return false;
+		}
+		outChannels = converter.GetOutputChannels();
+		outSampleRate = converter.GetOutputSampleRate();
+		return true;
+	}
+
+	const bool isAc3 = (codecId == EMediaCodecId::AC3 || codecId == EMediaCodecId::EAC3);
 	size_t pos = 0;
 	for (;;)
 	{

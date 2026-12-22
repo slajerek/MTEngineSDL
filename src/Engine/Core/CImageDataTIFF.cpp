@@ -7,6 +7,7 @@
 
 bool CImageData::LoadTIFF(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     // Suppress libtiff's default stderr warnings — they go through our log instead.
     TIFFSetWarningHandler(nullptr);
     TIFFSetErrorHandler(nullptr);
@@ -79,6 +80,7 @@ bool CImageData::LoadTIFF(const char *fileName)
 
 bool CImageData::LoadTIFF(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     LOGError("CImageData::LoadTIFF: TIFF not supported on this build (%s)", fileName);
     return false;
 }

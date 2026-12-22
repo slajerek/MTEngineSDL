@@ -272,6 +272,38 @@ void CTestThemeScale::Run(ITestCallback *cb)
 		          "High Contrast's component boundary meets WCAG 1.4.11 3:1");
 	}
 
+	// A hovered control must show on EVERY ground it is drawn on -- the page,
+	// a frame, and a popup or modal. Hover once shared SurfaceOverlay with
+	// PopupBg, so in a modal a hovered checkbox, combo or button vanished.
+	// Compared in 8 bits: that is what reaches the screen.
+	{
+		CMTThemeDef plain; plain.id = "plain"; plain.label = "plain";
+		const CMTThemeDef *defs[2] = { &plain, &hc };
+		const ImGuiCol hovers[] = { ImGuiCol_FrameBgHovered, ImGuiCol_ButtonHovered,
+		                            ImGuiCol_HeaderHovered, ImGuiCol_TabHovered };
+		const ImGuiCol grounds[] = { ImGuiCol_WindowBg, ImGuiCol_PopupBg,
+		                             ImGuiCol_FrameBg, ImGuiCol_Button, ImGuiCol_Header };
+		for (int d = 0; d < 2; d++)
+			for (int m = 0; m < 2; m++)
+			{
+				MTThemeResolved tr = MT_ThemeResolve(*defs[d], (MTThemeMode)m);
+				MT_ThemeApplyResolved(tr, 1.0f);
+				const ImGuiStyle &st = ImGui::GetStyle();
+				for (ImGuiCol h : hovers)
+					for (ImGuiCol g : grounds)
+					{
+						if (h == ImGuiCol_TabHovered && g != ImGuiCol_WindowBg) continue;
+						char msg[200];
+						snprintf(msg, sizeof(msg), "%s/%s: %s differs from %s",
+						         defs[d]->id, m ? "light" : "dark",
+						         ImGui::GetStyleColorName(h), ImGui::GetStyleColorName(g));
+						TS_ASSERT(ImGui::ColorConvertFloat4ToU32(st.Colors[h])
+						          != ImGui::ColorConvertFloat4ToU32(st.Colors[g]), msg);
+					}
+			}
+		MT_ThemeApplyResolved(r, 1.0f);
+	}
+
 	// --- Task 8: typography role sizes ---------------------------------
 	ImGui::GetStyle().FontSizeBase = 18.0f;
 	TS_ASSERT(MT_ThemeFontSize(MTThemeFont_Body) == 18.0f,

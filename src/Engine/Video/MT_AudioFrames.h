@@ -18,6 +18,7 @@
 
 #include "SYS_Defs.h"
 #include <cstddef>
+#include <vector>
 
 namespace MT_AudioFrames
 {
@@ -36,6 +37,29 @@ namespace MT_AudioFrames
 	// or `avail` when none is found.
 	size_t FindMpegSync(const u8 *data, size_t avail);
 	size_t FindAc3Sync(const u8 *data, size_t avail);
+
+	// FLAC (2026-10-17). The STREAMINFO block every FLAC stream starts with,
+	// parsed from the configuration a container carries: Matroska's A_FLAC
+	// CodecPrivate is the "fLaC" marker plus the metadata blocks; a bare
+	// metadata block (4-byte header + body) or a bare 34-byte body are
+	// accepted too, because muxers disagree.
+	struct SFlacStreamInfo
+	{
+		u8  body[34] = {};      // the STREAMINFO block body, verbatim
+		u32 minBlockSize = 0;   // samples per channel
+		u32 maxBlockSize = 0;
+		u32 sampleRate = 0;
+		int channels = 0;
+		int bitsPerSample = 0;
+	};
+	bool ParseFlacStreamInfo(const u8 *config, size_t size, SFlacStreamInfo &out);
+
+	// The magic cookie AudioToolbox's FLAC decoder takes: the whole ISO-BMFF
+	// `dfLa` box -- size, 'dfLa', version/flags 0, then STREAMINFO as a
+	// metadata block flagged last. MEASURED, not read anywhere: it is byte
+	// for byte what AudioFile reports as kAudioFilePropertyMagicCookieData
+	// for a .flac file (macOS 15).
+	std::vector<u8> BuildFlacDfLaCookie(const SFlacStreamInfo &info);
 }
 
 #endif

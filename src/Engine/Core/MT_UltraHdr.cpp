@@ -455,6 +455,7 @@ bool CImageData::LoadUltraHdrLinear(const char *fileName, const SMTUltraHdrOutpu
 	}
 
 	this->DeallocImage();
+	ResetDecodeScaleOutputs();   // D-1 lifecycle; fail-closed, so only when pixels are committed
 	this->width      = (int)w;
 	this->height     = (int)h;
 	this->type       = IMG_TYPE_RGBA_16F;
@@ -582,11 +583,13 @@ bool CImageData::LoadUltraHdrBaseAndMap(const char *fileName, CImageData *mapOut
 	a.mapOffset[0] = a.mapOffset[1] = 0.f;    // the source frame; MT_GainMapOrient moves it
 
 	this->DeallocImage();
+	ResetDecodeScaleOutputs();   // D-1 lifecycle; fail-closed, so only when pixels are committed
 	this->width = (int)bw; this->height = (int)bh; this->type = IMG_TYPE_RGBA;
 	this->resultData = baseOwner.release();
 	this->floatIsSurfaceEncoded = false;      // RGBA8: the float-only flags say nothing
 	this->contentMaxComponent   = 0.0f;
 	mapOut->DeallocImage();
+	mapOut->ResetDecodeScaleOutputs();
 	mapOut->width = (int)gw; mapOut->height = (int)gh; mapOut->type = IMG_TYPE_RGBA;
 	mapOut->resultData = mapOwner.release();
 	mapOut->floatIsSurfaceEncoded = false;

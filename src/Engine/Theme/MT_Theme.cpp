@@ -259,10 +259,16 @@ static const MTRoleBinding kRoles[] =
 	// own ground pushes one (CExifOverlay does).
 	{ ImGuiCol_ChildBg,               MTThemeToken_Surface,         0.00f },
 	{ ImGuiCol_PopupBg,               MTThemeToken_SurfaceOverlay,  1.00f },
+	// Every *Hovered role below is SurfaceHover, NEVER SurfaceOverlay: a
+	// control hovered inside a popup or modal is drawn ON SurfaceOverlay, and
+	// a hover equal to its ground made checkboxes, combos and buttons vanish
+	// under the mouse (2026-10-29). CheckboxSelectedBg is
+	// SurfaceRaised for the same reason -- a ticked box keeps its frame on
+	// any ground, and the tick is what says "checked".
 	{ ImGuiCol_Border,                MTThemeToken_BorderSubtle,    1.00f },
 	{ ImGuiCol_BorderShadow,          MTThemeToken_Surface,         0.00f },
 	{ ImGuiCol_FrameBg,               MTThemeToken_SurfaceRaised,   1.00f },
-	{ ImGuiCol_FrameBgHovered,        MTThemeToken_SurfaceOverlay,  1.00f },
+	{ ImGuiCol_FrameBgHovered,        MTThemeToken_SurfaceHover,    1.00f },
 	{ ImGuiCol_FrameBgActive,         MTThemeToken_BorderSubtle,    1.00f },
 	{ ImGuiCol_TitleBg,               MTThemeToken_Surface,         1.00f },
 	{ ImGuiCol_TitleBgActive,         MTThemeToken_SurfaceRaised,   1.00f },
@@ -276,17 +282,19 @@ static const MTRoleBinding kRoles[] =
 	// upstream's own styles make it a lerp from FrameBg toward FrameBgHovered
 	// ("otherwise use FrameBg", imgui.h), so it is a RAISED SURFACE and not an
 	// accent: the tick is the accent, and painting the box behind it accent
-	// too would leave AccentFocus on AccentFocus. Bound to the same token as
-	// FrameBgHovered, which is where upstream's 65% lerp lands.
-	{ ImGuiCol_CheckboxSelectedBg,    MTThemeToken_SurfaceOverlay,  1.00f },
+	// too would leave AccentFocus on AccentFocus. Bound to FrameBg's own
+	// token, not to a lerp toward the hover: anything between Raised and
+	// SurfaceHover is SurfaceOverlay, and a ticked box on a popup would lose
+	// its frame to the ground (see the PopupBg note above).
+	{ ImGuiCol_CheckboxSelectedBg,    MTThemeToken_SurfaceRaised,   1.00f },
 	{ ImGuiCol_CheckMark,             MTThemeToken_AccentFocus,     1.00f },
 	{ ImGuiCol_SliderGrab,            MTThemeToken_AccentFocus,     1.00f },
 	{ ImGuiCol_SliderGrabActive,      MTThemeToken_AccentFocus,     1.00f },
 	{ ImGuiCol_Button,                MTThemeToken_SurfaceRaised,   1.00f },
-	{ ImGuiCol_ButtonHovered,         MTThemeToken_SurfaceOverlay,  1.00f },
+	{ ImGuiCol_ButtonHovered,         MTThemeToken_SurfaceHover,    1.00f },
 	{ ImGuiCol_ButtonActive,          MTThemeToken_BorderSubtle,    1.00f },
 	{ ImGuiCol_Header,                MTThemeToken_SurfaceRaised,   1.00f },
-	{ ImGuiCol_HeaderHovered,         MTThemeToken_SurfaceOverlay,  1.00f },
+	{ ImGuiCol_HeaderHovered,         MTThemeToken_SurfaceHover,    1.00f },
 	{ ImGuiCol_HeaderActive,          MTThemeToken_BorderSubtle,    1.00f },
 	{ ImGuiCol_Separator,             MTThemeToken_BorderSubtle,    1.00f },
 	{ ImGuiCol_SeparatorHovered,      MTThemeToken_BorderStrong,    1.00f },
@@ -295,7 +303,7 @@ static const MTRoleBinding kRoles[] =
 	{ ImGuiCol_ResizeGripHovered,     MTThemeToken_BorderStrong,    1.00f },
 	{ ImGuiCol_ResizeGripActive,      MTThemeToken_AccentFocus,     1.00f },
 	{ ImGuiCol_Tab,                   MTThemeToken_Surface,         1.00f },
-	{ ImGuiCol_TabHovered,            MTThemeToken_SurfaceOverlay,  1.00f },
+	{ ImGuiCol_TabHovered,            MTThemeToken_SurfaceHover,    1.00f },
 	{ ImGuiCol_TabSelected,           MTThemeToken_SurfaceRaised,   1.00f },
 	{ ImGuiCol_TabSelectedOverline,   MTThemeToken_AccentFocus,     1.00f },
 	{ ImGuiCol_TabDimmed,             MTThemeToken_Surface,         1.00f },

@@ -21,6 +21,10 @@ struct CVideoSourceMediaFoundation::SImpl
 	DWORD videoStream = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
 	DWORD audioStream = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
 	bool haveAudio = false;
+	bool videoEnded = false;
+	bool audioEnded = false;
+	GUID nativeVideoSubtype = GUID_NULL;
+	GUID nativeAudioSubtype = GUID_NULL;
 };
 
 bool CVideoSourceMediaFoundation::CanProbablyOpen(const char *filePath)
@@ -40,9 +44,18 @@ bool CVideoSourceMediaFoundation::CanProbablyOpen(const char *filePath)
 	// Windows store build keeps formats a macOS store build loses. MKV and AVI
 	// are absent from BOTH: Media Foundation reads neither without a
 	// third-party splitter we would then be shipping.
+	//
+	// MPEG-PS, ADDED 2026-10-17: Windows 10/11 ship an
+	// MPEG-2 program-stream source and MPEG-1/2 and DV decoders in Media
+	// Foundation, by Microsoft's documentation; the Windows probe
+	// (a standalone Media Foundation probe tool) measures it.
+	// The probe confirms MPEG-1/2 PS, but this machine's source resolver refuses
+	// the DV fixture, so DV is deliberately not claimed here.
 	return ext == ".mp4"  || ext == ".m4v"  || ext == ".mov" ||
 		   ext == ".3gp"  || ext == ".3g2"  ||
-		   ext == ".mts"  || ext == ".m2ts" || ext == ".ts"  ||
+		   ext == ".mts"  || ext == ".m2ts" || ext == ".m2t" || ext == ".ts" ||
+		   ext == ".mpg"  || ext == ".mpeg" || ext == ".mpe" || ext == ".m1v" ||
+		   ext == ".m2v"  || ext == ".vob"  || ext == ".mod" || ext == ".tod" ||
 		   ext == ".wmv"  || ext == ".asf";
 }
 
@@ -61,7 +74,12 @@ CVideoSourceMediaFoundation::~CVideoSourceMediaFoundation() { Close(); delete im
 bool CVideoSourceMediaFoundation::ConfigureStreams()
 {
 	HRESULT hr = S_OK;
-
+	IMFMediaType *nativeVideo = nullptr;
+	if (SUCCEEDED(impl->reader->GetNativeMediaType(impl->videoStream, 0, &nativeVideo)) && nativeVideo)
+	{
+		nativeVideo->GetGUID(MF_MT_SUBTYPE, &impl->nativeVideoSubtype);
+		nativeVideo->Release();
+	}
 	IMFMediaType *want = nullptr;
 	hr = MFCreateMediaType(&want);
 	if (FAILED(hr)) { errorReason = "MFCreateMediaType failed"; return false; }
@@ -76,6 +94,16 @@ bool CVideoSourceMediaFoundation::ConfigureStreams()
 	}
 
 	IMFMediaType *wantA = nullptr;
+	IMFMediaType *nativeA = nullptr;
+	GUID nativeAudioSubtype = GUID_NULL;
+	UINT32 nativeRate = 0, nativeChannels = 0;
+	if (SUCCEEDED(impl->reader->GetNativeMediaType(impl->audioStream, 0, &nativeA)) && nativeA)
+	{
+		nativeA->GetGUID(MF_MT_SUBTYPE, &nativeAudioSubtype);
+		impl->nativeAudioSubtype = nativeAudioSubtype;
+		nativeA->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &nativeRate);
+		nativeA->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &nativeChannels);
+	}
 	if (SUCCEEDED(MFCreateMediaType(&wantA)))
 	{
 		// THE OS DECODES THE AUDIO TOO -- the Windows half of what keeps AAC,
@@ -87,6 +115,23 @@ bool CVideoSourceMediaFoundation::ConfigureStreams()
 			impl->haveAudio = true;
 		wantA->Release();
 	}
+	if (!impl->haveAudio && nativeA &&
+		(nativeAudioSubtype == MFAudioFormat_Dolby_AC3 ||
+		 nativeAudioSubtype == MFAudioFormat_Dolby_DDPlus))
+	{
+		if (nativeRate == 0) nativeRate = 48000;
+		if (nativeChannels == 0) nativeChannels = 2;
+		const EMediaCodecId codec = nativeAudioSubtype == MFAudioFormat_Dolby_AC3
+			? EMediaCodecId::AC3 : EMediaCodecId::EAC3;
+		auto decoder = std::make_unique<CAudioDecoderCompressedMF>();
+		if (decoder->Init(codec, nativeRate, (int)nativeChannels) &&
+			SUCCEEDED(impl->reader->SetCurrentMediaType(impl->audioStream, nullptr, nativeA)))
+		{
+			compressedAudioDecoder = std::move(decoder);
+			impl->haveAudio = true;
+		}
+	}
+	if (nativeA) nativeA->Release();
 	return true;
 }
 
@@ -118,8 +163,8 @@ bool CVideoSourceMediaFoundation::FillInfoFromReader()
 	if (SUCCEEDED(mt->GetUINT32(MF_MT_VIDEO_ROTATION, &rotation)))
 		info.rotationDegrees = (int)(rotation % 360);
 
-	GUID sub = GUID_NULL;
-	if (SUCCEEDED(mt->GetGUID(MF_MT_SUBTYPE, &sub)))
+	const GUID &sub = impl->nativeVideoSubtype;
+	if (!IsEqualGUID(sub, GUID_NULL))
 	{
 		if (sub == MFVideoFormat_H264)      info.videoCodecName = "h264";
 		else if (sub == MFVideoFormat_HEVC) info.videoCodecName = "hevc";
@@ -138,7 +183,14 @@ bool CVideoSourceMediaFoundation::FillInfoFromReader()
 		PropVariantClear(&var);
 	}
 
-	if (impl->haveAudio)
+	if (compressedAudioDecoder)
+	{
+		info.hasAudio = true;
+		info.audioChannels = compressedAudioDecoder->GetOutputChannels();
+		info.audioSampleRate = compressedAudioDecoder->GetOutputSampleRate();
+		info.audioCodecName = impl->nativeAudioSubtype == MFAudioFormat_Dolby_DDPlus ? "eac3" : "ac3";
+	}
+	else if (impl->haveAudio)
 	{
 		IMFMediaType *amt = nullptr;
 		if (SUCCEEDED(impl->reader->GetCurrentMediaType(impl->audioStream, &amt)) && amt != nullptr)
@@ -180,9 +232,21 @@ bool CVideoSourceMediaFoundation::Open(const char *filePath)
 	MFComThreadGuard::EnsureMFStarted();
 
 	int wlen = MultiByteToWideChar(CP_UTF8, 0, filePath, -1, NULL, 0);
-	std::wstring wpath((size_t)(wlen > 0 ? wlen - 1 : 0), L'\0');
-	if (wlen > 0)
-		MultiByteToWideChar(CP_UTF8, 0, filePath, -1, &wpath[0], wlen);
+	if (wlen <= 1)
+	{
+		errorReason = "Media Foundation received an invalid UTF-8 path";
+		return false;
+	}
+	// MultiByteToWideChar includes the trailing NUL in wlen. Allocate storage
+	// for it before the call, then remove it from the logical string length;
+	// writing wlen characters into a wlen-1 string was undefined behaviour.
+	std::wstring wpath((size_t)wlen, L'\0');
+	if (MultiByteToWideChar(CP_UTF8, 0, filePath, -1, wpath.data(), wlen) != wlen)
+	{
+		errorReason = "Media Foundation could not convert the UTF-8 path";
+		return false;
+	}
+	wpath.resize((size_t)wlen - 1);
 
 	IMFAttributes *attrs = nullptr;
 	if (SUCCEEDED(MFCreateAttributes(&attrs, 1)))
@@ -203,6 +267,7 @@ bool CVideoSourceMediaFoundation::Open(const char *filePath)
 
 	if (!ConfigureStreams()) { Close(); return false; }
 	if (!FillInfoFromReader()) { Close(); return false; }
+	sourcePath = filePath;
 	return true;
 }
 
@@ -233,13 +298,17 @@ bool CVideoSourceMediaFoundation::ReadVideoFrame(SDecodedVideoFrame &out)
 		}
 		if (flags & MF_SOURCE_READERF_ENDOFSTREAM)
 		{
+			impl->videoEnded = true;
 			if (sample) sample->Release();
 			return false;   // EOS: false with an EMPTY errorReason
 		}
 		if (sample == nullptr)
 			continue;   // a gap or a format change carrying no data
 
-		lastVideoPts = (double)ts / 10000000.0;
+		const double rawPts = (double)ts / 10000000.0;
+		if (timestampOrigin < 0.0)
+			timestampOrigin = rawPts;
+		lastVideoPts = rawPts - timestampOrigin;
 
 		IMFMediaBuffer *buf = nullptr;
 		if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || buf == nullptr)
@@ -284,6 +353,9 @@ bool CVideoSourceMediaFoundation::ReadVideoFrame(SDecodedVideoFrame &out)
 		out.plane[2] = nullptr;        out.stride[2] = 0;
 		out.plane[3] = nullptr;        out.stride[3] = 0;
 		out.pts = lastVideoPts;
+		if (videoSeekTarget >= 0.0 && out.pts + 0.0001 < videoSeekTarget)
+			continue; // MF seeks to a keyframe; walk forward to the requested time.
+		videoSeekTarget = -1.0;
 		return true;
 	}
 }
@@ -298,15 +370,76 @@ bool CVideoSourceMediaFoundation::ReadAudio(SDecodedAudio &out)
 	if (r == nullptr || !impl->haveAudio) return false;
 	if (IsAborted()) return false;
 
-	DWORD flags = 0;
-	LONGLONG ts = 0;
-	IMFSample *sample = nullptr;
-	if (FAILED(r->ReadSample(impl->audioStream, 0, NULL, &flags, &ts, &sample)) ||
-		(flags & MF_SOURCE_READERF_ENDOFSTREAM) || sample == nullptr)
+	if (compressedAudioDecoder)
 	{
-		if (sample) sample->Release();
-		return false;
+		for (;;)
+		{
+			DWORD flags = 0;
+			LONGLONG ts = 0;
+			IMFSample *sample = nullptr;
+			const HRESULT hr = r->ReadSample(impl->audioStream, 0, nullptr, &flags, &ts, &sample);
+			if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM))
+			{
+				if (flags & MF_SOURCE_READERF_ENDOFSTREAM) impl->audioEnded = true;
+				if (sample) sample->Release();
+				return false;
+			}
+			if (!sample) continue;
+
+			IMFMediaBuffer *buf = nullptr;
+			if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf)
+			{
+				sample->Release();
+				continue;
+			}
+			BYTE *data = nullptr;
+			DWORD maxLen = 0, curLen = 0;
+			if (FAILED(buf->Lock(&data, &maxLen, &curLen)))
+			{
+				buf->Release();
+				sample->Release();
+				continue;
+			}
+			std::vector<s16> pcm;
+			int channels = 0;
+			u32 rate = 0;
+			const bool decoded = compressedAudioDecoder->DecodeChunk(
+				(const u8 *)data, (int)curLen, pcm, channels, rate);
+			buf->Unlock();
+			buf->Release();
+			sample->Release();
+			if (!decoded || pcm.empty()) continue;
+
+			audioPcm = std::move(pcm);
+			out.pcm = audioPcm;
+			out.channels = channels > 0 ? channels : info.audioChannels;
+			out.sampleRate = rate > 0 ? rate : info.audioSampleRate;
+			const double rawPts = (double)ts / 10000000.0;
+			if (timestampOrigin < 0.0) timestampOrigin = rawPts;
+			out.pts = rawPts - timestampOrigin;
+			if (audioSeekTarget >= 0.0 && out.pts + 0.0001 < audioSeekTarget)
+			{
+				audioPcm.clear();
+				continue;
+			}
+			audioSeekTarget = -1.0;
+			return true;
+		}
 	}
+
+	for (;;)
+	{
+		DWORD flags = 0;
+		LONGLONG ts = 0;
+		IMFSample *sample = nullptr;
+		if (FAILED(r->ReadSample(impl->audioStream, 0, NULL, &flags, &ts, &sample)) ||
+			(flags & MF_SOURCE_READERF_ENDOFSTREAM) || sample == nullptr)
+		{
+			if (flags & MF_SOURCE_READERF_ENDOFSTREAM)
+				impl->audioEnded = true;
+			if (sample) sample->Release();
+			return false;
+		}
 
 	IMFMediaBuffer *buf = nullptr;
 	if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || buf == nullptr)
@@ -331,8 +464,18 @@ bool CVideoSourceMediaFoundation::ReadAudio(SDecodedAudio &out)
 	out.pcm = audioPcm;
 	out.channels = info.audioChannels;
 	out.sampleRate = info.audioSampleRate;
-	out.pts = (double)ts / 10000000.0;
+	const double rawPts = (double)ts / 10000000.0;
+	if (timestampOrigin < 0.0)
+		timestampOrigin = rawPts;
+	out.pts = rawPts - timestampOrigin;
+	if (audioSeekTarget >= 0.0 && out.pts + 0.0001 < audioSeekTarget)
+	{
+		audioPcm.clear();
+		continue; // Keep consuming audio until it reaches the seek target.
+	}
+	audioSeekTarget = -1.0;
 	return true;
+	}
 }
 
 bool CVideoSourceMediaFoundation::Seek(double seconds)
@@ -356,9 +499,28 @@ bool CVideoSourceMediaFoundation::Seek(double seconds)
 	if (target < 0.0) target = 0.0;
 	if (info.duration > 0.0 && target > info.duration) target = info.duration;
 
+	// Windows' synchronous Source Reader intermittently stays at EOS when
+	// SetCurrentPosition follows an exhausted audio or video stream. A fresh
+	// reader is deterministic. Keep the fast in-place seek during ordinary
+	// playback; rebuild only after the OS has explicitly reported EOS.
+	if (impl->videoEnded || impl->audioEnded || compressedAudioDecoder)
+	{
+		const std::string path = sourcePath;
+		if (path.empty() || !Open(path.c_str()))
+		{
+			if (errorReason.empty()) errorReason = "Media Foundation could not reopen the file for seek";
+			return false;
+		}
+		std::lock_guard<std::mutex> lock(readerMutex);
+		r = impl->reader;
+	}
+
 	PROPVARIANT pos;
 	PropVariantInit(&pos);
 	pos.vt = VT_I8;
+	// MF's source position is already in the container timeline.  Only the
+	// timestamps returned to the engine need the origin removed; adding that
+	// origin here would seek past the end of MPEG program streams.
 	pos.hVal.QuadPart = (LONGLONG)(target * 10000000.0);
 	HRESULT hr = r->SetCurrentPosition(GUID_NULL, pos);
 	PropVariantClear(&pos);
@@ -367,7 +529,11 @@ bool CVideoSourceMediaFoundation::Seek(double seconds)
 		errorReason = "Media Foundation seek failed";
 		return false;
 	}
+	impl->videoEnded = false;
+	impl->audioEnded = false;
 	lastVideoPts = target;
+	videoSeekTarget = target;
+	audioSeekTarget = target;
 	return true;
 }
 
@@ -397,14 +563,26 @@ void CVideoSourceMediaFoundation::Close()
 	{
 		std::lock_guard<std::mutex> lock(readerMutex);
 		doomed = impl ? impl->reader : nullptr;
-		if (impl) { impl->reader = nullptr; impl->haveAudio = false; }
+		if (impl)
+		{
+			impl->reader = nullptr;
+			impl->haveAudio = false;
+			impl->videoEnded = false;
+			impl->audioEnded = false;
+			impl->nativeVideoSubtype = GUID_NULL;
+			impl->nativeAudioSubtype = GUID_NULL;
+		}
 	}
 	if (doomed) doomed->Release();
+	compressedAudioDecoder.reset();
 
 	planeY.clear(); planeUV.clear(); audioPcm.clear();
 	strideY = strideUV = 0;
 	frameWidth = frameHeight = 0;
 	lastVideoPts = 0.0;
+	timestampOrigin = -1.0;
+	videoSeekTarget = -1.0;
+	audioSeekTarget = -1.0;
 	cancelRequested.store(false, std::memory_order_release);
 	errorReason.clear();
 }

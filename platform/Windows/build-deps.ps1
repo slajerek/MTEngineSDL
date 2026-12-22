@@ -93,6 +93,12 @@ New-Item -ItemType Directory -Force -Path $OutLibDir | Out-Null
 # that every dependency in one build sees one capability set.
 if ($CapsFile) {
     Import-MTCapsEnvironment -CapsFile $CapsFile
+    if ($env:MT_ENABLE_FFMPEG -eq '0') {
+        # The caps-keyed view is copy-populated and can retain DLLs from an
+        # earlier retry.  A commercial build must remove that stale FFmpeg
+        # payload before any project post-build step can copy it to bin\.
+        Remove-Item -Recurse -Force (Join-Path $OutLibDir 'ffmpeg') -ErrorAction SilentlyContinue
+    }
 } elseif ($Standalone) {
     Write-Host "-Standalone: building every dependency (absent means ON)" -ForegroundColor Yellow
 } else {

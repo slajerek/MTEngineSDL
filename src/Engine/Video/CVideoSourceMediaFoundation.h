@@ -20,6 +20,8 @@
 #include <functional>
 #include <mutex>
 #include <atomic>
+#include <memory>
+#include "CAudioDecoderCompressedMF.h"
 
 class CVideoSourceMediaFoundation : public IVideoSource
 {
@@ -54,6 +56,7 @@ private:
 
 	SVideoInfo info;
 	std::string errorReason;
+	std::string sourcePath;
 	std::function<bool()> abortPredicate;
 	bool openVideoOnly = false;
 
@@ -68,8 +71,12 @@ private:
 	int strideY = 0, strideUV = 0;
 	int frameWidth = 0, frameHeight = 0;
 	double lastVideoPts = 0.0;
+	double timestampOrigin = -1.0;
+	double videoSeekTarget = -1.0;
+	double audioSeekTarget = -1.0;
 
 	std::vector<s16> audioPcm;
+	std::unique_ptr<CAudioDecoderCompressedMF> compressedAudioDecoder;
 
 	bool IsAborted() const
 	{

@@ -14,14 +14,22 @@ void GUI_Init()
 void GUI_Render()
 {
 	//	LOGD("GUI_Render");
+	// A modal-loop frame (VID_RenderModalFrame) draws and updates, but leaves
+	// layout changes and layout persistence to the next ordinary frame -- see
+	// VID_Main.h. The ImGui menu bar is still drawn: it is immediate-mode
+	// drawing, and skipping it would blank the bar during a window drag.
+	const bool modalFrame = VID_IsModalFrame();
+
 	guiMain->RenderDockSpacesOverViewports();
-	guiMain->RunAutoLayoutIfRequested();
+	if (!modalFrame)
+		guiMain->RunAutoLayoutIfRequested();
 	guiMain->RenderNativeMenuBarFrame();
 	guiMain->RenderImGui();
-	
+
 	MT_Render();
-	
-	guiMain->UpdateLayouts();
+
+	if (!modalFrame)
+		guiMain->UpdateLayouts();
 }
 
 void GUI_PostRenderEndFrame()

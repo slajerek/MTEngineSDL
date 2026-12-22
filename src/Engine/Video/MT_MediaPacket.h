@@ -68,6 +68,14 @@ enum class EMediaCodecId : int
 	MP3,
 	MP2,
 	AC3,
+	// Dolby Digital Plus. Same syncword and the same framing code as AC-3
+	// (MT_AudioFrames::Ac3FrameSize reads its explicit frmsiz), but a
+	// different decoder on both OSes -- hence its own id.
+	EAC3,
+	// FLAC. The configuration (STREAMINFO) comes out of band, from the
+	// container's codec private -- the one compressed-audio codec here that
+	// needs it (MT_AudioFrames::ParseFlacStreamInfo).
+	FLAC,
 	PCM_S16LE,
 };
 

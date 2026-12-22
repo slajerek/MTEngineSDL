@@ -4,7 +4,9 @@
 #include "CTest.h"
 
 // Verifies that the menu bar the engine created matches SYS_GetMenuBarMode()
-// on this platform. Valid in any host and any mode, so every app can register it.
+// on this platform, plus the native-menu tracking session, the modal-loop
+// frame refusals and (macOS) the tracking timer and display-only key glyphs.
+// Valid in any host and any mode, so every app can register it.
 class CTestMenuBarMode : public CTest
 {
 public:

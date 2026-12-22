@@ -49,6 +49,22 @@ namespace MT_AnnexB
 	// which means the packet is corrupt rather than merely unusual.
 	bool ConvertPacket(const u8 *data, size_t size, int nalLengthSize,
 					   std::vector<u8> &out);
+
+	// THE OTHER DIRECTION (2026-10-17), for H.264 that arrives as Annex-B
+	// with no configuration record anywhere -- the usual shape of H.264 in
+	// AVI. Does `data` begin with a 3- or 4-byte start code?
+	bool IsAnnexB(const u8 *data, size_t size);
+
+	// Build an avcC record from the SPS/PPS NAL units found in an Annex-B
+	// buffer (typically the first keyframe, which carries them inline). Every
+	// distinct SPS and PPS is kept, in order; the record declares a 4-byte
+	// length prefix. False when no SPS or no PPS is present.
+	bool BuildAvcCFromAnnexB(const u8 *data, size_t size, std::vector<u8> &outAvcC);
+
+	// One Annex-B sample -> 4-byte length-prefixed NALs (cleared first), for a
+	// decoder that takes the avcC framing (VideoToolbox). False when no NAL
+	// unit is found.
+	bool AnnexBToLengthPrefixed(const u8 *data, size_t size, std::vector<u8> &out);
 }
 
 #endif

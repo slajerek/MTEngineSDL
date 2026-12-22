@@ -84,8 +84,8 @@ public:
 	// ImGui's Metal default sampler is linear/linear/mip-linear, which is right
 	// for everything except point magnification -- so only that needs a bracket.
 	virtual bool ImageNeedsSamplerOverride(CSlrImage *image) override;
-	virtual void QueueSamplerForImage(CSlrImage *image) override;
-	virtual void QueueDefaultSampler() override;
+	virtual void QueueSamplerForImage(CSlrImage *image, ImDrawList *drawList = NULL) override;
+	virtual void QueueDefaultSampler(ImDrawList *drawList = NULL) override;
 	// The two sampler states QueueSamplerForImage binds (id<MTLSamplerState>, not
 	// retained): linear, or magnify-nearest / minify-linear for an image whose
 	// linearScaling is false. For a draw encoded outside ImGui that must sample an
@@ -97,6 +97,7 @@ public:
 	virtual void *CreatePlaneTexture(int width, int height, int channels, int bytesPerChannel) override;
 	virtual void UpdatePlaneTexture(void *tex, const void *data, int width, int height, int stride) override;
 	virtual void DeletePlaneTexture(void *tex) override;
+	virtual void DeletePlaneTextureLate(void *tex) override;
 
 	virtual void *CreateLutTexture3D(int edge) override;
 	virtual void UpdateLutTexture3D(void *tex, const void *data, int edge) override;

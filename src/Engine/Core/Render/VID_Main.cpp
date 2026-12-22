@@ -590,6 +590,17 @@ bool SDL_filterEventCallback(void *userdata, SDL_Event * event)
 
 	// SDL3 flattened window events: there is no SDL_WINDOWEVENT wrapper with a
 	// sub-type in event.window.event any more -- each is its own event->type.
+	// SDL's modal-loop tick (see VID_RenderModalFrame in VID_Main.h): data1 == 1
+	// marks the expose SDL sends from its Windows menu/move/size timer and its
+	// Cocoa live-resize timer. Without this branch those ticks were dropped and
+	// an open Windows menu froze the picture. Kept in the queue: it is an
+	// ordinary expose to everyone else.
+	if (event->type == SDL_EVENT_WINDOW_EXPOSED && event->window.data1 == 1)
+	{
+		VID_RenderModalFrame();
+		return true;
+	}
+
 	if (event->type == SDL_EVENT_WINDOW_RESIZED)
 	{
 		// SDL_SetEventFilter docs: "the callback may run in a different thread".
@@ -1284,6 +1295,45 @@ bool VID_IsRenderThread()
 	// Before the loop starts nothing IS the render thread, so the honest
 	// answer is false -- an assert must not fire during init.
 	return gRenderThreadMarked && (std::this_thread::get_id() == gRenderThreadId);
+}
+
+// See VID_Main.h, "Modal-loop frames".
+static bool gVidModalFrame = false;
+static u64  gVidModalFrameCount = 0;
+
+EVIDModalFrameRefusal VID_ModalFrameRefusalFor(bool isRenderThread, bool loopRunning, bool quitting,
+											   bool fullScreenTransition, bool frameInProgress)
+{
+	if (!isRenderThread)       return EVIDModalFrameRefusal::NotRenderThread;
+	if (!loopRunning)          return EVIDModalFrameRefusal::LoopNotRunning;
+	if (quitting)              return EVIDModalFrameRefusal::Quitting;
+	if (fullScreenTransition)  return EVIDModalFrameRefusal::FullScreenTransition;
+	if (frameInProgress)       return EVIDModalFrameRefusal::FrameInProgress;
+	return EVIDModalFrameRefusal::None;
+}
+
+bool VID_RenderModalFrame()
+{
+	const EVIDModalFrameRefusal refusal = VID_ModalFrameRefusalFor(VID_IsRenderThread(), mtEventLoopRunning,
+		mtQuitApplication, VID_isChangingFullScreenState, gVidRenderInProgress);
+	if (refusal != EVIDModalFrameRefusal::None)
+		return false;
+
+	gVidModalFrame = true;
+	VID_Render();
+	gVidModalFrame = false;
+	gVidModalFrameCount++;
+	return true;
+}
+
+bool VID_IsModalFrame()
+{
+	return gVidModalFrame;
+}
+
+u64 VID_GetModalFrameCount()
+{
+	return gVidModalFrameCount;
 }
 
 void VID_RenderLoop()

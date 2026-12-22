@@ -88,8 +88,38 @@ nobody looking. Two such semantics, both found by review rather than by a test:
 | `docking-stale-layout-recovery` | `imgui.cpp` ×3 | `d6250e4d` + `7fe8946d`, ImGui 1.92.6 (post-upgrade) | Three upstream `IM_ASSERT`s replaced by recovery paths: a null dock node floats the window instead of aborting, a split node that still owns a `TabBar` has it removed, and a **dockspace node with no `HostWindow` is skipped for the frame** (added 2026-08-28 after `IM_ASSERT(node->HostWindow)` fired in RetroDebugger). All three fire when restoring a **stale workspace `.ini`** written by an older build. | **The other dangerous one, and the one that fails silently.** Losing these surfaces neither at build time nor in any test — only as a crash, for a user with an old layout file, on a machine you do not own. After every upgrade, re-locate **all three** asserts in the new source and re-apply. The third was found the hard way: sites 1 and 2 survived the 1.92.6 -> 1.93.0 upgrade intact, but the same failure had a third landing site nobody had hit yet, so a green patch check did **not** mean the family was covered. When this assert family fires again, assume a new site rather than a lost patch until you have checked the markers. If upstream has fixed the underlying issue, verify by *deleting* the patch and restoring an old `.ini`, not by reading the changelog. |
 | `metal-ktx2-mipmaps` | `imgui_impl_metal.mm` | `61da7884`, ImGui 1.92.6; **relocated** 2026-08-17 for 1.93.0 | **Comment only.** Warns that linear mip filtering is load-bearing for KTX2 mipmapped textures uploaded by the engine. No code change. | **The check earned its keep on the very first upgrade.** 1.93.0 replaced the hard-coded `constexpr sampler ... mip_filter::linear` in the shader source with real `MTLSamplerState` objects — and now builds **two**, linear and nearest, selectable per draw via `ImGui_ImplMetal_DrawCallback_SetSampler{Linear,Nearest}`. The behaviour survives as `samplerStateLinear` (bound by default), so the comment moved to `samplerDescriptor.mipFilter = MTLSamplerMipFilterLinear`. New hazard to watch: do not switch a mipped KTX2 texture to the NEAREST sampler, which is `MipFilterNearest`. |
 | `sdl3-viewport-to-window` | `imgui_impl_sdl3.cpp` | **renamed from `sdl2-viewport-to-window` at the SDL3 port (S-2 Task 3, 2026-08-18)**; originally `844b6135` era, ImGui 1.92.6 | Adds exported `SDL_Window *ImGui_ImplSDL3_ImGuiViewportToSDLWindow(ImGuiViewport*)` so engine code can reach the SDL window behind a viewport. **The patch got smaller in the move:** the SDL2 version reached into `PlatformUserData->Window` itself; SDL3's backend already ships `ImGui_ImplSDL3_GetSDLWindowFromViewport()` (`static`, via `PlatformHandle`/`WindowID`), so this is now a one-line forward to upstream's own lookup instead of a parallel one that could drift from it. | Still **not declared in `imgui_impl_sdl3.h`** — that header is byte-identical to upstream and the sole caller (`VID_Main.cpp`) declares the prototype itself. A wholesale backend replacement silently drops the definition; the failure is a link error, which is at least loud. The standing suggestion holds: if upstream ever exports its helper, delete this patch rather than keep both. |
+| `text-compose-combining-marks` | `imgui_draw.cpp` ×4 (helpers + table, word wrap, size, render) | 2026-10-29, ImGui 1.93.0 (a macOS folder "PracaInżynierska" drew its dot over the "y") | Dear ImGui draws each code point as its own glyph and **does not support combining characters** -- a known, deliberate upstream limitation, not a bug: [ocornut/imgui#7362](https://github.com/ocornut/imgui/issues/7362) ("Dear ImGui doesn't support combining characters ... unlikely to improve", closed 2024-03-03); no text-shaping work is planned upstream, so this is a local patch and **not** an upstream PR. macOS file names are NFD (`z` + U+0307, not U+017C), so every file or folder name with a Polish, German, French... accent drew the mark one glyph to the right. The patch folds a base + following marks from U+0300..U+036F into the precomposed code point when one exists **and** the font has its glyph (`IsGlyphInFont`), else draws as before. One helper, `ImTextComposeCombiningMarks`, is called from all three text loops (`ImFontCalcWordWrapPositionEx`, `ImFontCalcTextSizeEx`, `ImFont::RenderText`), so measured and drawn widths always agree. Cost on text without marks: one byte compare per code point (`0xCC`/`0xCD` lead byte). **Not covered:** `InputText` (stb_textedit measures per code point in `imgui_widgets.cpp`), and anything with no precomposed form (Indic, U+0305 overlines). Table: 825 pairs, Unicode 16.0.0, regenerate with the script below. Test: an app-side ImGui test `text_nfd_marks_draw_precomposed` (NFD and NFC strings must emit identical quads and sizes). | **All four hunks or none**: a loop that composes while another does not makes a measured width disagree with the drawn one (clipped labels, misplaced cursors) -- worse than the original bug. On upgrade re-locate the three decode sites (`s += ImTextCharFromUtf8(&c, s, text_end);` / `next_s = ...` right after the `c < 0x80` fast path) in the new loops; if upstream adds a fourth text loop (it split CalcTextSize/wrap into `*Ex` functions in 1.92), it needs the hook too. If upstream ever ships composition or shaping, delete this patch. |
 
 > Every Files cell is a **bare filename**. That is the point of the note above: the markers carry the location, and `grep -rn "MTENGINE-PATCH: <id>" src/Engine/Libs/imgui/` prints it with today's line number rather than the one that was true when this file was written. The plan's own citation table (near the top) keeps the exact line numbers, because it is a snapshot for the person doing Task 2 — not a document that has to stay true afterwards.
+
+## `text-compose-combining-marks` -- regenerating the table
+
+The table in `imgui_draw.cpp` is generated, never hand-edited. To refresh it
+for a newer Unicode version, run this with `python3 -I` and paste its output
+over the two arrays (keep the comment block above them, and update the
+version and pair count in it and in the registry row):
+
+```python
+import unicodedata as u
+pairs = []
+for cp in range(0x10000):
+    ch = chr(cp); d = u.decomposition(ch)
+    if not d or d.startswith('<'): continue          # canonical only
+    parts = [int(x, 16) for x in d.split()]
+    if len(parts) != 2: continue
+    b, m = parts
+    if not (0x300 <= m <= 0x36F): continue           # Combining Diacritical Marks
+    if u.normalize('NFC', chr(b) + chr(m)) != ch: continue   # composition exclusions
+    pairs.append(((b << 16) | m, cp))
+pairs.sort()
+print("static const ImU32 g_MtComposeKeys[%d] =\n{" % len(pairs))
+for i in range(0, len(pairs), 6):
+    print("    " + ", ".join("0x%08X" % k for k, _ in pairs[i:i+6]) + ",")
+print("};\nstatic const ImU16 g_MtComposeValues[%d] =\n{" % len(pairs))
+for i in range(0, len(pairs), 10):
+    print("    " + ", ".join("0x%04X" % v for _, v in pairs[i:i+10]) + ",")
+print("};")
+```
 
 ## Upgrade procedure
 

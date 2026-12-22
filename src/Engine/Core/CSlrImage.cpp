@@ -395,6 +395,10 @@ bool CSlrImage::DelayedLoadImageNoFail(const char *fileName, bool fromResources)
 
 void CSlrImage::PreloadImage(const char *fileName, bool fromResources)
 {
+	// A file source is never a decimated decode (JPEG decimation D-4): a
+	// reused CSlrImage must not keep a previous picture's source size.
+	this->ResetSourceSize();
+
 	ResourceSetPath(fileName, fromResources);
 
 	if (fromResources)
@@ -472,6 +476,9 @@ void CSlrImage::PreloadImage(const char *fileName, bool fromResources)
 
 void CSlrImage::LoadImage(const char *fileName, const char *fileExt)
 {
+	// A file source is never a decimated decode (JPEG decimation D-4).
+	this->ResetSourceSize();
+
 	char buf[4096];
 	this->name = strdup(fileName);
 	if (fileExt[0] != '\0')
@@ -561,6 +568,7 @@ void CSlrImage::SetCompressedImageMetadata(CImageData *compressedImageData, u8 r
 
 	this->width = this->loadImgWidth;
 	this->height = this->loadImgHeight;
+	this->CarrySourceSize(compressedImageData);
 
 	this->defaultTexStartX = 0.0f;
 	this->defaultTexEndX = 1.0f;
@@ -651,6 +659,7 @@ void CSlrImage::LoadImage(CImageData *origImageData, u8 resourcePriority, bool f
 	
 	this->width = loadImgWidth;
 	this->height = loadImgHeight;
+	this->CarrySourceSize(origImageData);
 
 	this->defaultTexStartX = 0.0f;
 	this->defaultTexEndX = ((float)loadImgWidth / (float)rasterWidth);
@@ -751,6 +760,23 @@ void CSlrImage::LoadImage(CImageData *origImageData, u8 resourcePriority, bool f
 	this->resourceState = RESOURCE_STATE_PRELOADING;
 }
 
+// JPEG decimation D-4. Only a CImageData that recorded a source size (a
+// DCT-scaled turbo decode) gives one; anything else is 0/0, "same as
+// width/height", exactly as before this field existed.
+void CSlrImage::CarrySourceSize(const CImageData *imageData)
+{
+	if (imageData != NULL && imageData->sourceWidth > 0 && imageData->sourceHeight > 0)
+	{
+		this->sourceWidth = (float)imageData->sourceWidth;
+		this->sourceHeight = (float)imageData->sourceHeight;
+	}
+	else
+	{
+		this->sourceWidth = 0.0f;
+		this->sourceHeight = 0.0f;
+	}
+}
+
 void CSlrImage::LoadImageForRebinding(CImageData *origImageData, u8 resourcePriority)
 {
 	// KTX2 compressed (.ktx2) branch. As in the RGBA rebinding path the caller
@@ -796,6 +822,10 @@ void CSlrImage::LoadImageForRebinding(CImageData *origImageData, u8 resourcePrio
 	this->origRasterHeight = rasterHeight;
 	this->width = loadImgWidth;
 	this->height = loadImgHeight;
+
+	// A decimated decode's logical size travels with its pixels (JPEG
+	// decimation D-4).
+	this->CarrySourceSize(origImageData);
 	
 	// The caller supplies the raw decoded buffer at original pixel dimensions
 	// (not padded to POT). CreateTexture will upload at loadImageData->width/height,
@@ -855,6 +885,7 @@ void CSlrImage::RefreshImageParameters(CImageData *origImageData, u8 resourcePri
 	this->origRasterHeight = rasterHeight;
 	this->width = loadImgWidth;
 	this->height = loadImgHeight;
+	this->CarrySourceSize(origImageData);
 
 	this->defaultTexStartX = 0.0f;
 	this->defaultTexEndX = ((float)loadImgWidth / (float)rasterWidth);
@@ -911,6 +942,9 @@ void CSlrImage::ReBindImageData(CImageData *imageData)
 
 void CSlrImage::PreloadImage(CSlrFile *imgFile)
 {
+	// A file source is never a decimated decode (JPEG decimation D-4).
+	this->ResetSourceSize();
+
 	if (imgFile == NULL)
 	{
 		SYS_FatalExit("PreloadImage: imgFile NULL");
@@ -974,6 +1008,9 @@ namespace
 
 void CSlrImage::LoadImage(CSlrFile *imgFile)
 {
+	// A file source is never a decimated decode (JPEG decimation D-4).
+	this->ResetSourceSize();
+
 	if (imgFile == NULL)
 	{
 		SYS_FatalExit("LoadImage: imgFile NULL");

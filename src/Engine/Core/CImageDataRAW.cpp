@@ -78,6 +78,7 @@ static void LoadRAWPreviewBody(void *p)
 
 bool CImageData::LoadRAWPreview(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     // EVERY LibRaw entry point needs the 8 MB stack -- identify() alone puts
     // multi-hundred-KB frames on it, and the decode pool's workers do not have
     // that much. Decode()/DecodeBayer always guarded themselves and
@@ -223,6 +224,7 @@ static void ReadEmbeddedXmpBody(void *p)
 
 bool CImageData::LoadRAWPreview(const char *fileName)
 {
+    ResetDecodeScaleOutputs();   // D-1 lifecycle: every public loader starts unscaled
     LOGError("CImageData::LoadRAWPreview: RAW not supported on this build (%s)", fileName);
     return false;
 }

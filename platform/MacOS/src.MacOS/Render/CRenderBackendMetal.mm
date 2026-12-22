@@ -1339,7 +1339,15 @@ void *CRenderBackendMetal::CreatePlaneTexture(int width, int height, int channel
 		return NULL;
 
 	MTLPixelFormat fmt;
-	if (channels == 2)
+	if (channels == 4)
+	{
+		// A display-ready RGBA8 frame (CVideoPlayer's RGBA path). No other
+		// 4-channel depth is in the contract.
+		if (bytesPerChannel != 1)
+			return NULL;
+		fmt = MTLPixelFormatRGBA8Unorm;
+	}
+	else if (channels == 2)
 		fmt = (bytesPerChannel == 2) ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm;
 	else
 		fmt = (bytesPerChannel == 2) ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
@@ -1372,6 +1380,19 @@ void CRenderBackendMetal::DeletePlaneTexture(void *tex)
 	if (tex == NULL)
 		return;
 	id<MTLTexture> t = (__bridge_transfer id<MTLTexture>)tex;   // balances __bridge_retained
+	t = nil;
+}
+
+void CRenderBackendMetal::DeletePlaneTextureLate(void *tex)
+{
+	// PARK, like CMetalRenderTarget::Destroy(): an ImGui draw list recorded
+	// this frame, and up to kFramesInFlight submitted frames, may still bind
+	// this texture, and binding a RELEASED id<MTLTexture> crashes inside AGX.
+	// The park array takes its own strong reference before ours is dropped.
+	if (tex == NULL)
+		return;
+	id<MTLTexture> t = (__bridge_transfer id<MTLTexture>)tex;   // balances __bridge_retained
+	MetalParkTextureForRelease(t);
 	t = nil;
 }
 
@@ -1526,22 +1547,22 @@ bool CRenderBackendMetal::ImageNeedsSamplerOverride(CSlrImage *image)
 	return image != NULL && !image->linearScaling;
 }
 
-void CRenderBackendMetal::QueueSamplerForImage(CSlrImage *image)
+void CRenderBackendMetal::QueueSamplerForImage(CSlrImage *image, ImDrawList *drawList)
 {
 	if (layer == nil || image == NULL)
 		return;
 	MetalEnsureSamplers(layer.device);
-	ImGui::GetWindowDrawList()->AddCallback(
+	(drawList ? drawList : ImGui::GetWindowDrawList())->AddCallback(
 		image->linearScaling ? MetalDrawCallbackSamplerLinear : MetalDrawCallbackSamplerMagNearest,
 		NULL);
 }
 
-void CRenderBackendMetal::QueueDefaultSampler()
+void CRenderBackendMetal::QueueDefaultSampler(ImDrawList *drawList)
 {
 	if (layer == nil)
 		return;
 	MetalEnsureSamplers(layer.device);
-	ImGui::GetWindowDrawList()->AddCallback(MetalDrawCallbackSamplerLinear, NULL);
+	(drawList ? drawList : ImGui::GetWindowDrawList())->AddCallback(MetalDrawCallbackSamplerLinear, NULL);
 }
 
 void *CRenderBackendMetal::GetImageSamplerState(bool linearScaling)

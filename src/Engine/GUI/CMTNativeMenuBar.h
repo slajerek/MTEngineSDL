@@ -4,6 +4,8 @@
 
 #include <functional>
 #include <string>
+#include <vector>
+#include <cstdint>
 
 class CSlrKeyboardShortcut;
 class CMTMenu;
@@ -59,6 +61,60 @@ public:
                                            bool shift, bool alt,
                                            bool control, bool super) { return false; }
 };
+
+// --- Native menu tracking sessions -------------------------------------------
+// Which menus are being tracked right now (macOS posts NSMenuDidBegin/
+// EndTrackingNotification per menu). Only the two transitions matter: the
+// first menu to open starts the session (the modal-frame timer, the display-
+// only key glyphs), the last to close ends it. Duplicate or unknown
+// notifications are no-ops, so a stray one can never strand the session or
+// start a second one. Pure; tested by CTestMenuBarMode.
+class CMTNativeMenuTrackingState
+{
+public:
+    // True when this open starts the session.
+    bool Open(uintptr_t menu)
+    {
+        for (uintptr_t m : open)
+            if (m == menu)
+                return false;
+        open.push_back(menu);
+        return open.size() == 1;
+    }
+    // True when this close ends the session.
+    bool Close(uintptr_t menu)
+    {
+        for (size_t i = 0; i < open.size(); ++i)
+            if (open[i] == menu)
+            {
+                open.erase(open.begin() + (long)i);
+                return open.empty();
+            }
+        return false;
+    }
+    bool IsTracking() const { return !open.empty(); }
+    void Reset() { open.clear(); }
+private:
+    std::vector<uintptr_t> open;
+};
+
+#if defined(MACOS)
+// The macOS native-menu tracking machinery, exercised headless (no menu bar is
+// built when headless): opens a session for a scratch menu holding one item
+// bound to plain Down, runs the main run loop in NSEventTrackingRunLoopMode and
+// then in the default mode, closes the session. The modal-frame tick is
+// replaced by a counter for the duration. CMTNativeMenuBarMacOS.mm.
+struct MTMacOSMenuTrackingProbe
+{
+    bool glyphAbsentBefore  = false;  // Down is not a live key equivalent while closed
+    bool glyphShownDuring   = false;  // ... and is shown while a menu is open
+    bool glyphClearedAfter  = false;
+    int  ticksTracking      = 0;      // timer ticks in NSEventTrackingRunLoopMode
+    int  ticksDefaultMode   = 0;      // must stay 0: the timer lives in tracking mode only
+    int  ticksAfterClose    = 0;      // must stay 0: the timer is gone
+};
+MTMacOSMenuTrackingProbe MT_MacOSProbeMenuTracking(double trackingSeconds);
+#endif
 
 // --- Which menu bar the engine creates ---------------------------------------
 // PLATFORM_UpdateMenus() runs before MT_PostInit() and creates the bar. An app

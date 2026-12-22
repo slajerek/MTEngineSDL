@@ -36,6 +36,7 @@
 #include <d3d11.h>
 #include <dxgi1_6.h>
 #include <cstring>
+#include <vector>
 
 #include "Generated/ResolveVSBytecode.h"
 #include "Generated/ResolvePSBytecode.h"
@@ -136,6 +137,40 @@ static int gOffscreenW = 0, gOffscreenH = 0;
 
 static bool gFrameValid = false;      // NewFrame got a usable surface
 static bool gFrameIsHeadless = false;
+
+// LATE-RELEASED plane textures (DeletePlaneTextureLate). An SRV whose handle
+// escaped into an ImGui draw list -- CVideoPlayer's RGBA frame textures --
+// cannot be released at the moment its owner lets go: the ImDrawCmd holds it
+// as a raw ImTextureID that D3D11 refcounting knows nothing about, and the
+// draw lists recorded this frame execute later, in PresentFrameBuffer. So the
+// SRV is parked with the present count at parking time and released once
+// kParkedSrvPresents more presents have gone by (the GPU side is covered by
+// the context's own references; the margin is for the draw lists).
+// The counter advances only on a VALID present: while gFrameValid is false
+// PresentFrameBuffer returns early and parked SRVs simply wait -- bounded by
+// what was parked meanwhile -- and Shutdown() drains them all.
+struct SD3D11ParkedSrv
+{
+	ID3D11ShaderResourceView *srv;
+	unsigned long long parkedAtPresent;
+};
+static std::vector<SD3D11ParkedSrv> gParkedPlaneSrvs;
+static unsigned long long gPresentCounter = 0;
+static const unsigned long long kParkedSrvPresents = 2;
+
+static void D3D11DrainParkedSrvs(bool all)
+{
+	size_t keep = 0;
+	for (size_t i = 0; i < gParkedPlaneSrvs.size(); i++)
+	{
+		SD3D11ParkedSrv &p = gParkedPlaneSrvs[i];
+		if (all || gPresentCounter - p.parkedAtPresent >= kParkedSrvPresents)
+			p.srv->Release();
+		else
+			gParkedPlaneSrvs[keep++] = p;
+	}
+	gParkedPlaneSrvs.resize(keep);
+}
 
 // Whether ImGui_ImplDX11_Init() actually ran. ImGui_ImplDX11_Shutdown()
 // dereferences its backend data behind an IM_ASSERT that COMPILES OUT IN
@@ -963,7 +998,7 @@ static void D3D11RunResolvePass()
 void CRenderBackendD3D11::PresentFrameBuffer(ImVec4 clearColor)
 {
 	if (!gFrameValid || gContext == NULL)
-		return;
+		return;   // no present: gPresentCounter holds, parked plane SRVs wait (Shutdown drains)
 
 	// THE SCISSOR MUST FIT THE ATTACHMENT, and only we can guarantee it.
 	// ImGui clamps every clip rect to DisplaySize * FramebufferScale -- ImGui's
@@ -1050,6 +1085,11 @@ void CRenderBackendD3D11::PresentFrameBuffer(ImVec4 clearColor)
 		}
 	}
 
+	// This frame's draw lists have executed: count the present and release
+	// the parked plane SRVs that are now old enough (headless included --
+	// RenderDrawData ran above either way).
+	gPresentCounter++;
+	D3D11DrainParkedSrvs(false);
 }
 
 void CRenderBackendD3D11::ApplyDisplayColorGamut(VID_DisplayColorGamut gamut)
@@ -1094,7 +1134,9 @@ void CRenderBackendD3D11::Shutdown()
 	// re-created backend initialises cleanly.
 	gImGuiPlatformInitialised = false;
 
-	// 2. Everything we made.
+	// 2. Everything we made -- the late-released plane SRVs first, nothing
+	//    can draw with them any more.
+	D3D11DrainParkedSrvs(true);
 	if (gResolveDepth)      { gResolveDepth->Release();      gResolveDepth = NULL; }
 	if (gResolveBlend)      { gResolveBlend->Release();      gResolveBlend = NULL; }
 	if (gResolveRasterizer) { gResolveRasterizer->Release(); gResolveRasterizer = NULL; }
@@ -1502,7 +1544,16 @@ void *CRenderBackendD3D11::CreatePlaneTexture(int width, int height, int channel
 	// them. UNORM, never UINT: Sample() is illegal on a UINT SRV, and the
 	// 10-bit path's 65535/1023 rescale assumes sampling normalised by 65535.
 	DXGI_FORMAT fmt;
-	if (channels == 2)
+	if (channels == 4)
+	{
+		// A display-ready RGBA8 frame (CVideoPlayer's RGBA path), sampled by
+		// ImGui's own pixel shader, not VideoYUV.hlsl. No other 4-channel
+		// depth is in the contract.
+		if (bytesPerChannel != 1)
+			return NULL;
+		fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+	}
+	else if (channels == 2)
 		fmt = (bytesPerChannel == 2) ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
 	else
 		fmt = (bytesPerChannel == 2) ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
@@ -1545,6 +1596,7 @@ void CRenderBackendD3D11::UpdatePlaneTexture(void *tex, const void *data, int wi
 		case DXGI_FORMAT_R8G8_UNORM:   bytesPerTexel = 2; break;
 		case DXGI_FORMAT_R16_UNORM:    bytesPerTexel = 2; break;
 		case DXGI_FORMAT_R16G16_UNORM: bytesPerTexel = 4; break;
+		case DXGI_FORMAT_R8G8B8A8_UNORM: bytesPerTexel = 4; break;
 		default:                       bytesPerTexel = 1; break;
 	}
 	D3D11UploadRows(srv, data, width, height, stride, bytesPerTexel);
@@ -1554,6 +1606,18 @@ void CRenderBackendD3D11::DeletePlaneTexture(void *tex)
 {
 	if (tex != NULL)
 		((ID3D11ShaderResourceView *)tex)->Release();
+}
+
+void CRenderBackendD3D11::DeletePlaneTextureLate(void *tex)
+{
+	// Parked, not released -- see gParkedPlaneSrvs. Our reference moves into
+	// the park list and is dropped by D3D11DrainParkedSrvs().
+	if (tex == NULL)
+		return;
+	SD3D11ParkedSrv p;
+	p.srv = (ID3D11ShaderResourceView *)tex;
+	p.parkedAtPresent = gPresentCounter;
+	gParkedPlaneSrvs.push_back(p);
 }
 
 void *CRenderBackendD3D11::CreateLutTexture3D(int edge)
@@ -1659,18 +1723,18 @@ static void D3D11DrawCallbackSamplerLinear(const ImDrawList *, const ImDrawCmd *
 	D3D11SetSampler(gSamplerLinear);
 }
 
-void CRenderBackendD3D11::QueueSamplerForImage(CSlrImage *image)
+void CRenderBackendD3D11::QueueSamplerForImage(CSlrImage *image, ImDrawList *drawList)
 {
 	if (image == NULL)
 		return;
-	ImGui::GetWindowDrawList()->AddCallback(
+	(drawList ? drawList : ImGui::GetWindowDrawList())->AddCallback(
 		image->linearScaling ? D3D11DrawCallbackSamplerLinear : D3D11DrawCallbackSamplerMagNearest,
 		NULL);
 }
 
-void CRenderBackendD3D11::QueueDefaultSampler()
+void CRenderBackendD3D11::QueueDefaultSampler(ImDrawList *drawList)
 {
-	ImGui::GetWindowDrawList()->AddCallback(D3D11DrawCallbackSamplerLinear, NULL);
+	(drawList ? drawList : ImGui::GetWindowDrawList())->AddCallback(D3D11DrawCallbackSamplerLinear, NULL);
 }
 
 // ---------------------------------------------------------------------------

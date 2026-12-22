@@ -124,3 +124,110 @@ bool MT_AnnexB::ConvertPacket(const u8 *data, size_t size, int nalLengthSize,
 	}
 	return !out.empty();
 }
+
+// ============================================================================
+// Annex-B -> avcC (2026-10-17)
+// ============================================================================
+namespace
+{
+	// Calls fn(nal, len) for each NAL unit between start codes. Trailing
+	// zero bytes belong to the next start code (a 4-byte code is a zero
+	// byte plus a 3-byte one), so they are trimmed from the NAL before it.
+	template <typename F>
+	void ForEachAnnexBNal(const u8 *data, size_t size, F fn)
+	{
+		size_t i = 0;
+		size_t nalStart = (size_t)-1;
+		while (i + 3 <= size)
+		{
+			if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1)
+			{
+				if (nalStart != (size_t)-1)
+				{
+					size_t end = i;
+					while (end > nalStart && data[end - 1] == 0)
+						end--;
+					if (end > nalStart)
+						fn(data + nalStart, end - nalStart);
+				}
+				i += 3;
+				nalStart = i;
+				continue;
+			}
+			i++;
+		}
+		if (nalStart != (size_t)-1 && nalStart < size)
+			fn(data + nalStart, size - nalStart);
+	}
+}
+
+bool MT_AnnexB::IsAnnexB(const u8 *data, size_t size)
+{
+	if (data == NULL)
+		return false;
+	if (size >= 3 && data[0] == 0 && data[1] == 0 && data[2] == 1)
+		return true;
+	return size >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1;
+}
+
+bool MT_AnnexB::BuildAvcCFromAnnexB(const u8 *data, size_t size, std::vector<u8> &outAvcC)
+{
+	outAvcC.clear();
+	if (data == NULL || size == 0)
+		return false;
+
+	std::vector<std::vector<u8>> sps, pps;
+	ForEachAnnexBNal(data, size, [&](const u8 *nal, size_t len)
+	{
+		const int type = nal[0] & 0x1F;
+		std::vector<std::vector<u8>> *dst = (type == 7) ? &sps : (type == 8) ? &pps : NULL;
+		if (dst == NULL || len > 0xFFFF)
+			return;
+		std::vector<u8> v(nal, nal + len);
+		for (const std::vector<u8> &have : *dst)
+			if (have == v)
+				return;
+		if (dst->size() < 31)
+			dst->push_back(v);
+	});
+	if (sps.empty() || pps.empty() || sps[0].size() < 4)
+		return false;
+
+	outAvcC.push_back(1);              // configurationVersion
+	outAvcC.push_back(sps[0][1]);      // AVCProfileIndication
+	outAvcC.push_back(sps[0][2]);      // profile_compatibility
+	outAvcC.push_back(sps[0][3]);      // AVCLevelIndication
+	outAvcC.push_back(0xFF);           // 6 reserved bits + lengthSizeMinusOne = 3
+	outAvcC.push_back((u8)(0xE0 | sps.size()));
+	for (const std::vector<u8> &v : sps)
+	{
+		outAvcC.push_back((u8)(v.size() >> 8));
+		outAvcC.push_back((u8)(v.size() & 0xFF));
+		outAvcC.insert(outAvcC.end(), v.begin(), v.end());
+	}
+	outAvcC.push_back((u8)pps.size());
+	for (const std::vector<u8> &v : pps)
+	{
+		outAvcC.push_back((u8)(v.size() >> 8));
+		outAvcC.push_back((u8)(v.size() & 0xFF));
+		outAvcC.insert(outAvcC.end(), v.begin(), v.end());
+	}
+	return true;
+}
+
+bool MT_AnnexB::AnnexBToLengthPrefixed(const u8 *data, size_t size, std::vector<u8> &out)
+{
+	out.clear();
+	if (data == NULL || size == 0)
+		return false;
+	out.reserve(size + 16);
+	ForEachAnnexBNal(data, size, [&](const u8 *nal, size_t len)
+	{
+		out.push_back((u8)(len >> 24));
+		out.push_back((u8)(len >> 16));
+		out.push_back((u8)(len >> 8));
+		out.push_back((u8)(len & 0xFF));
+		out.insert(out.end(), nal, nal + len);
+	});
+	return !out.empty();
+}

@@ -1,6 +1,7 @@
 #include "CMTNativeMenuBarMacOS.h"
 #include "DBG_Log.h"
 #include <SDL3/SDL.h>
+#include "VID_Main.h"
 
 // One-slot record of the last menu item fired via its key equivalent. AppKit
 // dispatches the NSMenuItem action during SDL's Cocoa event pump; SDL then also
@@ -52,6 +53,147 @@ static MTMenuKeyEquivalentRecord sLastMenuKeyEquivalent;
 // under ARC in C++ objects). A file-scope static is always __strong under ARC.
 static CMTMenuActionTarget *sSharedActionTarget = nil;
 
+// Navigation and editing keys -- arrows, Home/End, Page Up/Down, Return,
+// keypad Enter, Tab, Escape, forward Delete -- are DISPLAY-ONLY: the item shows
+// the key right-aligned like any other shortcut, but the menu never fires on
+// it and the key reaches the app as a normal SDL key event.
+//
+// They are display-only by NOT BEING a key equivalent while the menus are
+// closed. The glyph is installed when a menu starts tracking and removed when
+// the last one closes (MTMenuTracking_* below), so it is there whenever the
+// user can see it and absent whenever AppKit routes a keystroke. Measured on
+// macOS 15, 2026-10-20, with the glyph installed permanently:
+//  - routeKeyEquivalent -> -[NSMenu performKeyEquivalent:] on the MAIN menu
+//    matched plain Down straight to the item (_performKeyEquivalentForItemAtIndex)
+//    without asking the submenu, so a performKeyEquivalent: veto in the
+//    submenu never ran;
+//  - the item then fired on every auto-repeat, and AppKit throttles repeated
+//    menu-item invocations by SLEEPING the main thread
+//    (NSMENU_IS_THROTTLING_REPEATED_MENU_ITEM_INVOCATIONS -> usleep). Holding
+//    Down rendered 0-1 frames a second until the key was released, and the
+//    app saw taps instead of a held key.
+// While a menu is open, Down/Up/Return/Escape drive the menu itself, so the
+// glyph does not compete with the app there.
+static bool NSKeyEquivalentIsDisplayOnly(unichar ch)
+{
+    switch (ch)
+    {
+        case NSUpArrowFunctionKey:   case NSDownArrowFunctionKey:
+        case NSLeftArrowFunctionKey: case NSRightArrowFunctionKey:
+        case NSHomeFunctionKey:      case NSEndFunctionKey:
+        case NSPageUpFunctionKey:    case NSPageDownFunctionKey:
+        case NSCarriageReturnCharacter: case NSEnterCharacter:
+        case NSTabCharacter:         case 0x1B /* Escape */:
+        case NSDeleteFunctionKey:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Every menu the bar creates is an MTKeyMenu. It differs from NSMenu in two
+// ways:
+//  - autoenablesItems is OFF. With AppKit's default (ON), every item whose
+//    target answers its action is re-enabled on each update, so
+//    CMTMenuItem::SetEnabled(false) was a silent no-op on macOS (measured:
+//    setEnabled:NO reads back YES after [menu update]).
+//  - performKeyEquivalent: declines the display-only keys. A backstop only:
+//    the main-menu route above does not reach it, which is why those keys are
+//    not key equivalents at all while the menus are closed.
+@interface MTKeyMenu : NSMenu
+@end
+
+@implementation MTKeyMenu
+- (instancetype)initWithTitle:(NSString *)title
+{
+    self = [super initWithTitle:title];
+    if (self)
+        [self setAutoenablesItems:NO];
+    return self;
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event
+{
+    NSString *chars = [event charactersIgnoringModifiers];
+    if ([chars length] == 1 && NSKeyEquivalentIsDisplayOnly([chars characterAtIndex:0]))
+        return NO;
+    return [super performKeyEquivalent:event];
+}
+@end
+
+// --- Menu tracking -----------------------------------------------------------
+// While a menu is tracked, [NSApp sendEvent:] runs AppKit's own loop and
+// VID_RenderLoop() is stuck behind it, so nothing renders (video stops). One
+// timer, in NSEventTrackingRunLoopMode ONLY (it must not add frames to the
+// ordinary loop), renders modal frames for the session's lifetime -- see
+// VID_RenderModalFrame. The session also installs the display-only glyphs.
+// Main thread only.
+static CMTNativeMenuTrackingState sMenuTracking;
+static NSTimer *sMenuTrackingTimer = nil;
+static id sMenuTrackingBeginObserver = nil;
+static id sMenuTrackingEndObserver = nil;
+static std::vector<CMTMenuItemMacOS *> sDisplayOnlyItems;
+
+static void MTMenuTracking_DefaultTick() { VID_RenderModalFrame(); }
+static void (*sMenuTrackingTick)() = MTMenuTracking_DefaultTick;
+
+static void MTMenuTracking_ApplyGlyphs(bool show)
+{
+    for (CMTMenuItemMacOS *item : sDisplayOnlyItems)
+        if (item->nsItem)
+            [item->nsItem setKeyEquivalent:(show ? item->trackingKeyEquivalent : @"")];
+}
+
+static void MTMenuTracking_Stop()
+{
+    [sMenuTrackingTimer invalidate];
+    sMenuTrackingTimer = nil;
+    MTMenuTracking_ApplyGlyphs(false);
+}
+
+static void MTMenuTracking_Begin(NSMenu *menu)
+{
+    if (!sMenuTracking.Open((uintptr_t)(__bridge void *)menu))
+        return;
+    MTMenuTracking_ApplyGlyphs(true);
+    double fps = VID_GetTargetFPS();
+    if (!(fps >= 30.0)) fps = 30.0;
+    if (fps > 120.0)    fps = 120.0;
+    sMenuTrackingTimer = [NSTimer timerWithTimeInterval:1.0 / fps repeats:YES block:^(NSTimer *) {
+        sMenuTrackingTick();
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:sMenuTrackingTimer forMode:NSEventTrackingRunLoopMode];
+}
+
+static void MTMenuTracking_End(NSMenu *menu)
+{
+    if (sMenuTracking.Close((uintptr_t)(__bridge void *)menu))
+        MTMenuTracking_Stop();
+}
+
+// Every menu, the SDL-made application menu and nested submenus included:
+// the notifications are the only hook that covers all of them without taking
+// over their delegates. Idempotent.
+static void MTMenuTracking_Install()
+{
+    if (sMenuTrackingBeginObserver)
+        return;
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    sMenuTrackingBeginObserver = [nc addObserverForName:NSMenuDidBeginTrackingNotification object:nil
+        queue:nil usingBlock:^(NSNotification *note) { MTMenuTracking_Begin((NSMenu *)[note object]); }];
+    sMenuTrackingEndObserver = [nc addObserverForName:NSMenuDidEndTrackingNotification object:nil
+        queue:nil usingBlock:^(NSNotification *note) { MTMenuTracking_End((NSMenu *)[note object]); }];
+}
+
+static void MTMenuTracking_Uninstall()
+{
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    if (sMenuTrackingBeginObserver) [nc removeObserver:sMenuTrackingBeginObserver];
+    if (sMenuTrackingEndObserver)   [nc removeObserver:sMenuTrackingEndObserver];
+    sMenuTrackingBeginObserver = sMenuTrackingEndObserver = nil;
+    sMenuTracking.Reset();
+    MTMenuTracking_Stop();
+}
+
 // Helper: convert SDL key code to NSMenuItem keyEquivalent string
 static NSString *SDLKeyToNSString(i32 keyCode)
 {
@@ -80,6 +222,33 @@ static NSString *SDLKeyToNSString(i32 keyCode)
     return @"";
 }
 
+// The glyph for a display-only key (see NSKeyEquivalentIsDisplayOnly), or nil.
+// Installed only while a menu is tracked.
+static NSString *SDLKeyToDisplayOnlyGlyph(i32 keyCode)
+{
+    unichar navKey = 0;
+    switch (keyCode)
+    {
+        case SDLK_UP:       navKey = NSUpArrowFunctionKey;    break;
+        case SDLK_DOWN:     navKey = NSDownArrowFunctionKey;  break;
+        case SDLK_LEFT:     navKey = NSLeftArrowFunctionKey;  break;
+        case SDLK_RIGHT:    navKey = NSRightArrowFunctionKey; break;
+        case SDLK_HOME:     navKey = NSHomeFunctionKey;       break;
+        case SDLK_END:      navKey = NSEndFunctionKey;        break;
+        case SDLK_PAGEUP:   navKey = NSPageUpFunctionKey;     break;
+        case SDLK_PAGEDOWN: navKey = NSPageDownFunctionKey;   break;
+        case SDLK_RETURN:   navKey = NSCarriageReturnCharacter; break;
+        case SDLK_KP_ENTER: navKey = NSEnterCharacter;        break;
+        case SDLK_TAB:      navKey = NSTabCharacter;          break;
+        case SDLK_ESCAPE:   navKey = 0x1B;                    break;
+        case SDLK_DELETE:   navKey = NSDeleteFunctionKey;     break;
+        default: break;
+    }
+    if (navKey != 0)
+        return [NSString stringWithCharacters:&navKey length:1];
+    return nil;
+}
+
 // Function keys are only recognized as a real key equivalent by AppKit when
 // NSEventModifierFlagFunction is set on the item's modifier mask.
 static bool SDLKeyIsFunctionKey(i32 keyCode)
@@ -101,6 +270,16 @@ static NSEventModifierFlags ShortcutToModMask(CSlrKeyboardShortcut *sc)
 }
 
 // CMTMenuItemMacOS
+
+CMTMenuItemMacOS::~CMTMenuItemMacOS()
+{
+    for (auto it = sDisplayOnlyItems.begin(); it != sDisplayOnlyItems.end(); ++it)
+        if (*it == this)
+        {
+            sDisplayOnlyItems.erase(it);
+            break;
+        }
+}
 
 void CMTMenuItemMacOS::SetLabel(const char *lbl)
 {
@@ -173,6 +352,15 @@ CMTMenuItem *CMTMenuMacOS::AddItem(const char *lbl, std::function<void()> action
 
     [nsMenu addItem:nsItem];
     items.push_back(item);
+
+    if (NSString *glyph = sc ? SDLKeyToDisplayOnlyGlyph(sc->keyCode) : nil)
+    {
+        item->trackingKeyEquivalent = glyph;
+        sDisplayOnlyItems.push_back(item);
+        // Added mid-session (a rebuild while a menu is open): show it now.
+        if (sMenuTracking.IsTracking())
+            [nsItem setKeyEquivalent:glyph];
+    }
     return item;
 }
 
@@ -188,7 +376,7 @@ CMTMenuItem *CMTMenuMacOS::AddSeparator()
 CMTMenu *CMTMenuMacOS::AddSubMenu(const char *lbl)
 {
     NSString   *title  = [NSString stringWithUTF8String:lbl];
-    NSMenu     *subNS  = [[NSMenu alloc] initWithTitle:title];
+    NSMenu     *subNS  = [[MTKeyMenu alloc] initWithTitle:title];
     NSMenuItem *parent = [[NSMenuItem alloc] initWithTitle:title
                                                     action:nil
                                              keyEquivalent:@""];
@@ -238,18 +426,23 @@ CMTNativeMenuBarMacOS::CMTNativeMenuBarMacOS()
     while ([nsMainMenu numberOfItems] > 1)
         [nsMainMenu removeItemAtIndex:1];
 
+    MTMenuTracking_Install();
+
     LOGD("CMTNativeMenuBarMacOS: created, mainMenu items=%d", (int)[nsMainMenu numberOfItems]);
 }
 
 CMTNativeMenuBarMacOS::~CMTNativeMenuBarMacOS()
 {
+    // Before the items go: no timer may outlive the bar, and the glyph
+    // registry must not be walked while it is being emptied.
+    MTMenuTracking_Uninstall();
     for (auto *menu : menus) delete menu;
 }
 
 CMTMenu *CMTNativeMenuBarMacOS::AddMenu(const char *lbl)
 {
     NSString   *title  = [NSString stringWithUTF8String:lbl];
-    NSMenu     *subNS  = [[NSMenu alloc] initWithTitle:title];
+    NSMenu     *subNS  = [[MTKeyMenu alloc] initWithTitle:title];
     NSMenuItem *parent = [[NSMenuItem alloc] initWithTitle:title
                                                     action:nil
                                              keyEquivalent:@""];
@@ -292,4 +485,54 @@ void CMTNativeMenuBarMacOS::RemoveMenu(CMTMenu *menu)
             return;
         }
     }
+}
+
+MTMacOSMenuTrackingProbe MT_MacOSProbeMenuTracking(double trackingSeconds)
+{
+    MTMacOSMenuTrackingProbe r;
+    if (!sSharedActionTarget)
+        sSharedActionTarget = [[CMTMenuActionTarget alloc] init];
+    const bool wasInstalled = (sMenuTrackingBeginObserver != nil);
+    MTMenuTracking_Install();
+
+    static int sProbeTicks = 0;
+    sProbeTicks = 0;
+    void (*savedTick)() = sMenuTrackingTick;
+    sMenuTrackingTick = []{ sProbeTicks++; };
+
+    NSMenu *scratch = [[MTKeyMenu alloc] initWithTitle:@"MTProbe"];
+    auto *menu = new CMTMenuMacOS("MTProbe", scratch, nil, sSharedActionTarget);
+    CSlrKeyboardShortcut sc(0, "MTProbeDown", SDLK_DOWN, false, false, false, false, NULL);
+    auto *item = (CMTMenuItemMacOS *)menu->AddItem("Next", []{}, &sc);
+    r.glyphAbsentBefore = [[item->nsItem keyEquivalent] length] == 0;
+
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc postNotificationName:NSMenuDidBeginTrackingNotification object:scratch];
+    unichar down = NSDownArrowFunctionKey;
+    r.glyphShownDuring = [[item->nsItem keyEquivalent] isEqualToString:[NSString stringWithCharacters:&down length:1]];
+
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:trackingSeconds];
+    while ([until timeIntervalSinceNow] > 0)
+        [[NSRunLoop mainRunLoop] runMode:NSEventTrackingRunLoopMode beforeDate:until];
+    r.ticksTracking = sProbeTicks;
+
+    sProbeTicks = 0;
+    NSDate *untilDefault = [NSDate dateWithTimeIntervalSinceNow:0.1];
+    while ([untilDefault timeIntervalSinceNow] > 0)
+        [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:untilDefault];
+    r.ticksDefaultMode = sProbeTicks;
+
+    [nc postNotificationName:NSMenuDidEndTrackingNotification object:scratch];
+    r.glyphClearedAfter = [[item->nsItem keyEquivalent] length] == 0;
+    sProbeTicks = 0;
+    NSDate *untilAfter = [NSDate dateWithTimeIntervalSinceNow:0.1];
+    while ([untilAfter timeIntervalSinceNow] > 0)
+        [[NSRunLoop mainRunLoop] runMode:NSEventTrackingRunLoopMode beforeDate:untilAfter];
+    r.ticksAfterClose = sProbeTicks;
+
+    delete menu;
+    sMenuTrackingTick = savedTick;
+    if (!wasInstalled)
+        MTMenuTracking_Uninstall();
+    return r;
 }

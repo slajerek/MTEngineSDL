@@ -1,4 +1,7 @@
 #include "CImGuiMarkdownEditorTests.h"
+
+#if MT_ENABLE_IMGUI_TEST_ENGINE
+
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_te_engine.h"
@@ -1405,3 +1408,5 @@ void RegisterMarkdownEditorTests(ImGuiTestEngine *engine)
 		ctx->Yield(2);
 	};
 }
+
+#endif // MT_ENABLE_IMGUI_TEST_ENGINE

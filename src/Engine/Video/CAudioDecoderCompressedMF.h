@@ -37,7 +37,9 @@ public:
 	CAudioDecoderCompressedMF();
 	~CAudioDecoderCompressedMF();
 
-	bool Init(EMediaCodecId codec, u32 sampleRate, int channels);
+	// `config`: FLAC's STREAMINFO-bearing codec private; ignored otherwise.
+	bool Init(EMediaCodecId codec, u32 sampleRate, int channels,
+			  const u8 *config = nullptr, size_t configSize = 0);
 
 	bool DecodeChunk(const u8 *data, int size, std::vector<s16> &outPCM,
 					 int &outChannels, u32 &outSampleRate);

@@ -96,7 +96,7 @@ public:
 		// one-pixel internal cache, so concurrent cmsDoTransform on one handle
 		// is a data race without it -- the same four-worker hazard the Windows
 		// backend designs around with per-thread handles, closed here by a flag.
-		cmsUInt32Number flags = cmsFLAGS_NOCACHE | cmsFLAGS_COPY_ALPHA;
+		cmsUInt32Number flags = cmsFLAGS_NOCACHE | cmsFLAGS_COPY_ALPHA | cmsFLAGS_HIGHRESPRECALC;
 		if (blackPointCompensation)
 			flags |= cmsFLAGS_BLACKPOINTCOMPENSATION;
 

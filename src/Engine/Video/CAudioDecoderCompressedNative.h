@@ -3,8 +3,8 @@
 
 #pragma once
 
-// Selects the platform's OS-licensed MP3 / MP2 / AC-3 decoder, for the AVI
-// lane. The same one-header seam CAudioDecoderAACNative.h established, and
+// Selects the platform's OS-licensed MP3 / MP2 / AC-3 / E-AC-3 decoder, for
+// the AVI, FLV and Matroska lanes. The same one-header seam CAudioDecoderAACNative.h established, and
 // for the same reason: a cpp-local alias cannot serve a class declaration
 // that names the type as a member.
 //
