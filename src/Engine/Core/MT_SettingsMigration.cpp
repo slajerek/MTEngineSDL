@@ -14,6 +14,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <io.h>		// _get_osfhandle
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
