@@ -30,6 +30,8 @@
   enabled.
 - macOS app driver: a signed-archive action.
 - minizip uses zlib's `z_crc_t` for its CRC table pointer.
+- macOS: uSockets is built universal (arm64 + x86_64), like the other
+  dependencies, so an app can ship a universal binary with WebSockets on.
 
 ## Version numbers
 

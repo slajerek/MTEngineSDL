@@ -80,9 +80,17 @@ USOCKETS_WORK="$(mt_caps_work_dir uSockets)/src-macos"
 rm -rf "$USOCKETS_WORK"
 mkdir -p "$USOCKETS_WORK"
 cp -R "$USOCKETS_DIR/." "$USOCKETS_WORK/"
-make -C "$USOCKETS_WORK" -j"$(sysctl -n hw.ncpu)"
-
-cp -f "$USOCKETS_WORK/uSockets.a" "$OUT_LIB"
+# Universal, like every other macOS dependency here. One architecture at a time,
+# then lipo: the Makefile archives with ar, which cannot hold fat objects.
+ARCH_LIBS=()
+for ARCH in arm64 x86_64; do
+  rm -f "$USOCKETS_WORK/uSockets.a"
+  make -C "$USOCKETS_WORK" -j"$(sysctl -n hw.ncpu)" CC="${CC:-cc} -arch $ARCH"
+  mv "$USOCKETS_WORK/uSockets.a" "$USOCKETS_WORK/uSockets-$ARCH.a"
+  ARCH_LIBS+=("$USOCKETS_WORK/uSockets-$ARCH.a")
+done
+rm -f "$OUT_LIB"
+lipo -create "${ARCH_LIBS[@]}" -output "$OUT_LIB"
 [[ -n "$STAMP_VALUE" ]] && printf '%s' "$STAMP_VALUE" > "$STAMP_FILE"
 
 echo "uSockets built: $OUT_LIB"
