@@ -1,3 +1,8 @@
+// CAPABILITY GUARD (MT_ENABLE_LLAMA_CPP). Stays in all three build lists, compiles to
+// nothing when off.
+// Its dependency is CFileDownloader, hence httplib. Guarded on the LLM flag rather than the HTTP one because MT_CAP_LLM implies MT_CAP_HTTP: with LLM on the downloader is guaranteed to exist, and with LLM off this is dead weight regardless.
+#if MT_ENABLE_LLAMA_CPP
+
 #include "CGuiViewLlamaModelLoader.h"
 
 #include "SYS_FileSystem.h"
@@ -6,6 +11,7 @@
 #include "Sci/Llama/llama_cpp_version.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 // ─── Constructors ─────────────────────────────────────────────────────────────
 
@@ -147,7 +153,7 @@ void CGuiViewLlamaModelLoader::SystemDialogFileOpenSelected(CSlrString *path)
 	if (!path)
 		return;
 
-	char *c = path->GetStdASCII();
+	char *c = path->GetUTF8();
 	if (c)
 	{
 		std::string modelPath = c;
@@ -177,8 +183,6 @@ void CGuiViewLlamaModelLoader::SystemDialogFileOpenSelected(CSlrString *path)
 		modelManager->AddCustomModel(cm);
 		SwitchToModelId(newId);
 	}
-
-	delete path;
 }
 
 void CGuiViewLlamaModelLoader::SystemDialogFileOpenCancelled()
@@ -190,7 +194,7 @@ void CGuiViewLlamaModelLoader::SystemDialogPickFolderSelected(CSlrString *path)
 {
 	if (!path)
 		return;
-	char *c = path->GetStdASCII();
+	char *c = path->GetUTF8();
 	if (c)
 	{
 		std::string folderPath = c;
@@ -208,7 +212,6 @@ void CGuiViewLlamaModelLoader::SystemDialogPickFolderSelected(CSlrString *path)
 		}
 	}
 	folderPickTarget = FolderPickTarget::None;
-	delete path;
 }
 
 void CGuiViewLlamaModelLoader::SystemDialogPickFolderCancelled()
@@ -859,3 +862,5 @@ void CGuiViewLlamaModelLoader::RenderImGui()
 
 	PostRenderImGui();
 }
+
+#endif // MT_ENABLE_LLAMA_CPP

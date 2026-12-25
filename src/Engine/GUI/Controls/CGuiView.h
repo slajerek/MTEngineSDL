@@ -105,6 +105,26 @@ public:
 
 	virtual bool DoScrollWheel(float deltaX, float deltaY);
 
+	// Pinch gesture (trackpad magnify on macOS, touch pinch on Wayland/X11/
+	// mobile -- SDL_EVENT_PINCH_*). (x, y) is the cursor, in the same space as
+	// DoTap. scale is the MULTIPLICATIVE change since the previous DoPinchZoom
+	// (>1 zoom in), always finite and > 0. Return true from DoPinchBegin to own
+	// the gesture: every update and the end then come to this view, wherever
+	// the cursor goes, until DoPinchEnd. Not the legacy InitZoom/DoZoomBy pair
+	// above, whose zoomValue is additive and unit-less.
+	virtual bool DoPinchBegin(float x, float y);
+	virtual bool DoPinchZoom(float x, float y, float scale);
+	virtual void DoPinchEnd(float x, float y);
+
+	// Trackpad double-tap-and-drag (tap, then tap again and keep the finger
+	// down; see VID_TapDragOnFinger). (x, y) is the cursor. Return true from
+	// DoTapDragBegin to own the drag until DoTapDragEnd. There is no move
+	// callback: the pointer follows the finger, so the drag's motion is the
+	// ordinary DoNotTouchedMove stream -- a view pans exactly as it does for a
+	// held key (CGuiViewMovingPane's isForcedMovingMap).
+	virtual bool DoTapDragBegin(float x, float y);
+	virtual void DoTapDragEnd(float x, float y);
+
 	virtual bool DoNotTouchedMove(float x, float y);
 
 	virtual bool DoGamePadButtonDown(CGamePad *gamePad, u8 button);
@@ -216,6 +236,24 @@ public:
 	bool imGuiWindowSkipFocusCheck;
 	bool imGuiNoWindowPadding;
 	bool imGuiNoScrollbar;
+
+	// WHAT PreRenderImGui ACTUALLY PUSHED, so PostRenderImGui pops that and
+	// nothing else. It is not a cached copy of the fullscreen flag: the two
+	// halves used to test different things -- Pre asked "am I the fullscreen
+	// view", Post asked "is ANY view fullscreen" -- and every view that kept
+	// rendering while another was fullscreen popped two style vars it had
+	// never pushed. The main view is exactly that case, since
+	// CGuiMain::RenderImGui draws currentView unconditionally, so any host
+	// whose main view uses this Pre/Post pair tripped ImGui's "Calling
+	// PopStyleVar() too many times!" on the first fullscreen frame.
+	//
+	// A latch rather than a matching predicate, because it also holds if the
+	// flag ever changes BETWEEN the two calls. It cannot today --
+	// CGuiMain::SetViewFullScreen defers the assignment to a UI-thread task --
+	// but a context menu item calling it sits between Pre and Post, and
+	// nothing else would notice if that deferral went away.
+	bool pushedFullScreenStyleVars = false;
+	ImGuiWindowFlags imGuiExtraWindowFlags = 0;
 	bool imGuiSkipKeyPressWhenIoWantsTextInput;
 	bool imGuiWindowKeepAspectRatio;
 	float imGuiWindowAspectRatio;
@@ -279,6 +317,24 @@ public:
 
 	float fullScreenSizeX, fullScreenSizeY;
 	void SetFullScreenViewSize(float sx, float sy);
+
+	// Edges a FULLSCREEN view leaves to the app, in pixels. PreRenderImGui
+	// subtracts them from the viewport work area before solving the view's
+	// aspect ratio, so a host can reserve a strip alongside a fullscreen view
+	// -- a filmstrip, a tool rail -- instead of being forced to draw it ON the
+	// content.
+	//
+	// All four default to 0 and MUST stay that way: at zero the fullscreen
+	// path is byte-identical to what it was before these existed, which is
+	// what keeps every other host of this engine unaffected. Only a view that
+	// asks for space gets any.
+	//
+	// Ignored when the view is not fullscreen (windowed layout has its own
+	// position/size machinery, and a host that wants space there simply asks
+	// for a smaller window).
+	float fullScreenInsetLeft, fullScreenInsetRight;
+	float fullScreenInsetTop,  fullScreenInsetBottom;
+	void SetFullScreenInsets(float left, float right, float top, float bottom);
 	
 	bool isShowingContextMenu;
 	

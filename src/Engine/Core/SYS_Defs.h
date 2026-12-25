@@ -23,7 +23,6 @@
 
 #define MAX_STRING_LENGTH 8192
 
-#define OPENCV_TRAITS_ENABLE_DEPRECATED
 
 // do not show any UI
 //#define MODE_HEADLESS
@@ -109,6 +108,9 @@ typedef int                         i32;
 typedef unsigned int                u32;
 typedef unsigned long long          u64;
 typedef long long                   i64;
+
+// Signed-sample alias used by the video source interface (IVideoSource.h)
+typedef short                       s16;
 
 
 typedef signed char                 int8;

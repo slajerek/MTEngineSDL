@@ -5,7 +5,20 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MBEDTLS_SRC_DIR="$ROOT_DIR/other/lib/mbedtls"
-OUT_LIB_DIR="$ROOT_DIR/platform/Linux/libs"
+# OUTSIDE the checkout, and keyed by the resolved capability set -- see
+# mt_caps_lib_dir in ../caps-lib.sh and resolve.deps_dir for why this is a
+# correctness change and not tidiness. One flat platform/Linux/libs served all
+# four apps, and a capability being off writes a STUB over the real archive.
+if ! declare -f mt_caps_lib_dir >/dev/null 2>&1; then
+  # shellcheck source=../caps-lib.sh
+  . "$ROOT_DIR/platform/caps-lib.sh"
+fi
+OUT_LIB_DIR="$(mt_caps_lib_dir)"
+
+# Store and view (L16). mbedTLS follows MT_CAP_HTTPS and nothing else.
+# With no store in the environment (a standalone run) the store IS the view
+# and the sync is a no-op.
+mt_caps_use_store "${MT_STORE_MBEDTLS:-}" mbedtls
 OUT_LIB="$OUT_LIB_DIR/libmbedtls_bundle.a"
 STAMP_FILE="$OUT_LIB_DIR/libmbedtls_bundle.stamp"
 
@@ -65,8 +78,10 @@ if [[ -f "$OUT_LIB" && -f "$STAMP_FILE" ]]; then
   fi
 fi
 
-BUILD_DIR="$ROOT_DIR/other/lib/mbedtls.linux"
+# Phase 5: the build tree lives OUTSIDE the checkout, in the shared work root.
+BUILD_DIR="$(mt_caps_work_dir mbedtls)/build-linux"
 
+mt_caps_reset_stale_cmake_cache "$BUILD_DIR" "$MBEDTLS_SRC_DIR"
 cmake -S "$MBEDTLS_SRC_DIR" -B "$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=OFF \

@@ -11,7 +11,11 @@
 namespace {
     // Bounce errors to the object
     void libjpeg_error_exit(j_common_ptr cinfo) {
-        assert(cinfo->is_decompressor && cinfo->client_data);
+        // NOTE: this asserted is_decompressor (inverted) until 2026-07-20.
+        // In a debug build that made every libjpeg WRITE error abort instead
+        // of throwing -- compare libjpeg_output_message below, which had it
+        // right. Any negative test of the writer depends on this fix.
+        assert(!cinfo->is_decompressor && cinfo->client_data);
         ((JPEGWriter*) cinfo->client_data)->error_exit();
     }
     
@@ -22,7 +26,11 @@ namespace {
 }
 
 JPEGWriter::JPEGWriter() {
-    
+
+    outFile     = NULL;
+    compressing = false;
+    rowsStarted = false;
+
     // Error handling first, in case the initialization fails.
     cinfo.err = jpeg_std_error(&jerr);
     jerr.error_exit = libjpeg_error_exit;
@@ -37,6 +45,9 @@ JPEGWriter::JPEGWriter() {
 
 JPEGWriter::~JPEGWriter() {
     assert(cinfo.client_data == this);
+    // Backstop for an abandoned split write: if the caller threw between
+    // beginWrite() and endWrite(), this is what stops the descriptor leaking.
+    closeFile();
     jpeg_destroy_compress(&cinfo);
 }
 
@@ -72,6 +83,22 @@ void JPEGWriter::setTradeoff(const JPEG::TimeQualityTradeoff value) {
 void JPEGWriter::error_exit() {
     output_message();
     throw std::runtime_error("libjpeg error: " + warningMsg);
+}
+
+#define MT_JPEG_STR2(x) #x
+#define MT_JPEG_STR(x) MT_JPEG_STR2(x)
+
+const char* JPEGWriter::HeaderVersion() {
+    // LIBJPEG_TURBO_VERSION is a bare token in jconfig.h (3.2.0, not "3.2.0").
+    // MT_jpeglib.h #errors on any header that is not our turbo, so the macro exists.
+    return "libjpeg-turbo " MT_JPEG_STR(LIBJPEG_TURBO_VERSION);
+}
+
+std::string JPEGWriter::LinkedLibraryCopyright() {
+    struct jpeg_error_mgr err;
+    jpeg_std_error(&err);                 // the message table lives in the LINKED library
+    return (err.jpeg_message_table != NULL && JMSG_COPYRIGHT <= err.last_jpeg_message)
+         ? std::string(err.jpeg_message_table[JMSG_COPYRIGHT]) : std::string();
 }
 
 void JPEGWriter::output_message() {

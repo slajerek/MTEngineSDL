@@ -8,9 +8,21 @@
  */
 
 #include "VID_ImageBinding.h"
+#include "CRenderBackend.h"
+#include "VID_Main.h"
 #include <time.h>
+#include <atomic>
+#include <chrono>
 #include <list>
+#include <memory>
+#include <vector>
 #include "SYS_Threading.h"
+
+#ifdef __APPLE__
+#include <OpenGL/gl3.h>
+#else
+#include <GL/gl3w.h>
+#endif
 
 //#define LOG_BINDING
 
@@ -33,7 +45,69 @@ public:
 
 std::list<CBindingImageData *> imageBindings;
 
+// Raw GL texture ids queued for deferred deletion -- executed at the start of
+// VID_BindImages(), i.e. after the previous frame's ImGui draw data ran and
+// before the new frame's draw lists are recorded. See VID_PostDeleteGLTexture()
+// in the header for the full mid-frame-deletion hazard rationale.
+static std::vector<unsigned int> deferredTextureDeletes;
+
 CSlrMutex* bindingMutex = NULL;
+
+// ---------------------------------------------------------------------------
+// Frame-budget throttle (see VID_ImageBinding.h for the whole rationale)
+// ---------------------------------------------------------------------------
+// Atomic only for defensive publication: both are set from the render thread
+// and read from the render thread. Default OFF -- unthrottled, as before.
+static std::atomic<bool>  bindThrottleEnabled{false};
+static std::atomic<float> bindThrottleFactor{1.0f};
+
+// When the previous VID_BindImages() returned. Render-thread only.
+//
+// The gap between that stamp and the next call IS the rest of the frame:
+// VID_BindImages runs at the top of VID_Render, so everything between one
+// return and the next entry is the app's own frame work plus the present. That
+// is why the whole throttle fits in this file with no hook in the frame loop --
+// the one number it needs, it can measure itself. Stamped on EVERY call,
+// throttled or not, so flipping the throttle on does not start it off with a
+// stale multi-second gap.
+static double bindPrevEndSec = -1.0;
+
+static double VID_BindNowSec()
+{
+	using namespace std::chrono;
+	return duration_cast<duration<double>>(
+			steady_clock::now().time_since_epoch()).count();
+}
+
+void VID_SetImageBindingThrottle(bool enabled, float frameBudgetFactor)
+{
+	if (!(frameBudgetFactor >= 0.1f))   // also catches NaN
+		frameBudgetFactor = 0.1f;
+	bindThrottleEnabled.store(enabled, std::memory_order_relaxed);
+	bindThrottleFactor.store(frameBudgetFactor, std::memory_order_relaxed);
+}
+
+bool VID_IsImageBindingThrottleEnabled()
+{
+	return bindThrottleEnabled.load(std::memory_order_relaxed);
+}
+
+double VID_ComputeBindBudgetSec(double targetFps, float frameBudgetFactor,
+								double prevFrameRestSec)
+{
+	if (!(targetFps > 0.0))
+		return 0.0;
+	if (!(frameBudgetFactor >= 0.1f))
+		frameBudgetFactor = 0.1f;
+	// No previous call to measure against (first frame, or the clock went
+	// backwards): charge nothing for the rest of the frame.
+	if (!(prevFrameRestSec > 0.0))
+		prevFrameRestSec = 0.0;
+
+	const double framePeriod = 1.0 / targetFps;
+	const double budget = framePeriod * (double)frameBudgetFactor - prevFrameRestSec;
+	return (budget > 0.0) ? budget : 0.0;
+}
 
 void VID_InitImageBindings()
 {
@@ -126,6 +200,16 @@ void VID_PostImageBinding(CSlrImage *image, CSlrImage **dest, u8 mode)
 //	UnlockBindingMutex();
 //}
 
+void VID_PostDeleteGLTexture(unsigned int textureId)
+{
+	if (textureId == 0)
+		return;
+
+	VID_LockImageBindingMutex();
+	deferredTextureDeletes.push_back(textureId);
+	VID_UnlockImageBindingMutex();
+}
+
 void VID_PostImageDealloc(CSlrImage *image)
 {
 	if (image == NULL)
@@ -146,6 +230,29 @@ void VID_PostImageDealloc(CSlrImage *image)
 		{
 			imageBindings.remove(bindingData);
 			delete bindingData;
+			// Option C: a gain-mapped base's map was queued with it
+			// (VID_PostImageBindingPair); a cancelled base must not leave its map
+			// to bind a texture nothing will draw.
+			if (image->gainMap != NULL)
+			{
+				bool mapCancelled = false;
+				for (std::list<CBindingImageData *>::iterator mt = imageBindings.begin(); mt != imageBindings.end(); mt++)
+				{
+					if ((*mt)->image == image->gainMap)
+					{
+						CBindingImageData *mapBinding = *mt;
+						imageBindings.erase(mt);
+						delete mapBinding;
+						mapCancelled = true;
+						break;
+					}
+				}
+				// A frame-budget stop can split the pair: the map already bound, the
+				// base still queued. Then the map's texture is released through the
+				// queue (render thread), under this same lock (review round 2).
+				if (!mapCancelled && image->gainMap->isBound)
+					imageBindings.push_back(new CBindingImageData(image->gainMap, NULL, BINDING_MODE_DEALLOC));
+			}
 			VID_UnlockImageBindingMutex();
 			return;
 		}
@@ -155,6 +262,40 @@ void VID_PostImageDealloc(CSlrImage *image)
 	imageBindings.push_back(bindingData);
 	
 	VID_UnlockImageBindingMutex();
+}
+
+void VID_PostImageBindingPair(CSlrImage *first, CSlrImage *second, u8 mode)
+{
+	LOGR("VID_PostImageBindingPair: %f x %f then %f x %f mode=%d",
+		 first->width, first->height, second->width, second->height, mode);
+	// Both allocated BEFORE the lock: an allocation failure leaves nothing queued.
+	std::unique_ptr<CBindingImageData> a(new CBindingImageData(first, NULL, mode));
+	std::unique_ptr<CBindingImageData> b(new CBindingImageData(second, NULL, mode));
+
+	VID_LockImageBindingMutex();
+	try
+	{
+		imageBindings.push_back(a.get());
+		try
+		{
+			imageBindings.push_back(b.get());
+		}
+		catch (...)
+		{
+			imageBindings.pop_back();   // `first` again: neither stays queued
+			throw;
+		}
+	}
+	catch (...)
+	{
+		VID_UnlockImageBindingMutex();
+		throw;
+	}
+	VID_UnlockImageBindingMutex();
+
+	// The queue owns them now (the bind loop deletes each entry).
+	a.release();
+	b.release();
 }
 
 void VID_PostImageDestroy(CSlrImage *image)
@@ -230,6 +371,40 @@ bool VID_BindImages()
 
 	VID_LockImageBindingMutex();
 
+	// Frame budget for this call (see the header). Computed BEFORE the queue is
+	// touched, from the gap since the previous call -- i.e. what the rest of the
+	// last frame cost -- so the deadline below caps the whole FRAME, not the
+	// binding step alone.
+	const bool   bindThrottle = bindThrottleEnabled.load(std::memory_order_relaxed);
+	const double bindStartSec = VID_BindNowSec();
+	double bindDeadlineSec = 0.0;
+	if (bindThrottle)
+	{
+		bindDeadlineSec = bindStartSec +
+			VID_ComputeBindBudgetSec(VID_GetTargetFPS(),
+									 bindThrottleFactor.load(std::memory_order_relaxed),
+									 (bindPrevEndSec < 0.0) ? -1.0 : (bindStartSec - bindPrevEndSec));
+	}
+	int bindProcessed = 0;
+
+	// Deferred GL texture deletions (VID_PostDeleteGLTexture): safe here --
+	// the previous frame's draw lists have been executed and this frame's
+	// have not been recorded yet, so no recorded ImDrawCmd can still
+	// reference these ids.
+	if (!deferredTextureDeletes.empty())
+	{
+		// GL-ONLY. This queue is fed exclusively by VID_PostDeleteGLTexture(),
+		// whose only caller is CGLRenderTarget -- so on a non-GL backend it is
+		// always empty and this never runs. Guarded anyway because glDeleteTextures
+		// under Metal is not a harmless no-op: the gl3w symbol is unresolved, so
+		// calling it jumps through NULL. Metal's own deferred release lives in
+		// CRenderBackendMetal::DeleteTexture.
+		CRenderBackend *backend = VID_GetRenderBackend();
+		if (backend != NULL && backend->SupportsOpenGLShaders())
+			glDeleteTextures((GLsizei)deferredTextureDeletes.size(), (const GLuint *)deferredTextureDeletes.data());
+		deferredTextureDeletes.clear();
+	}
+
 #ifdef LOG_BINDING
 	if (imageBindings.empty())
 	{
@@ -248,6 +423,15 @@ bool VID_BindImages()
 
 		while(!imageBindings.empty())
 		{
+			// Frame-budget stop. Checked BEFORE claiming the next entry, and
+			// never before the FIRST one -- the one-per-frame progress
+			// guarantee, without which a frame already slower than the budget
+			// would bind nothing, forever. The queue keeps its order: whatever
+			// is left simply waits for the next frame.
+			if (bindThrottle && bindProcessed > 0 && VID_BindNowSec() >= bindDeadlineSec)
+				break;
+			bindProcessed++;
+
 			CBindingImageData *bindingData = imageBindings.front();
 
 			const char *path = bindingData->image->ResourceGetPath();
@@ -305,6 +489,23 @@ bool VID_BindImages()
 					*bindingData->destination = bindingData->image;
 				}
 			}
+			else if (mode == BINDING_MODE_BIND_FREE_IMAGEDATA)
+			{
+				// The texture IS the image: keeping the CPU copy beside it
+				// doubles the image's memory (a photo browser's cache,
+				// option C). Not BINDING_MODE_BIND: that one frees
+				// even when CreateTexture produced no handle, and on a snapshot
+				// mismatch it drops the destination write. A failed texture
+				// keeps its data -- its owner decides.
+				bindModeDebugText = "bound (image data freed)";
+				bindingData->image->BindImage();
+				if (bindingData->image->TexturePtr() != NULL)
+					bindingData->image->FreeLoadImage();
+				if (bindingData->destination != NULL)
+				{
+					*bindingData->destination = bindingData->image;
+				}
+			}
 
 //			LOGD("delete binding %x mode %d path %s", bindingData, bindingData->mode, bindingData->image ? bindingData->image->ResourceGetPath() : "NULL");
 
@@ -314,6 +515,10 @@ bool VID_BindImages()
 			LOGR("VID_BindImages: image %s", bindModeDebugText);
 		}
 	}
+
+	// Unconditional: the next call's "rest of the frame" measurement must be
+	// valid the very first time the throttle is switched on, not one frame later.
+	bindPrevEndSec = VID_BindNowSec();
 
 	VID_UnlockImageBindingMutex();
 

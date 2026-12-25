@@ -68,6 +68,7 @@ void CGuiView::Init(const char *name, float posX, float posY, float posZ, float 
 	imGuiWindowSkipFocusCheck = false;
 	imGuiNoWindowPadding = false;
 	imGuiNoScrollbar = false;
+	imGuiExtraWindowFlags = 0;
 	imGuiSkipKeyPressWhenIoWantsTextInput = true;
 	imGuiWindowKeepAspectRatio = false;
 	imGuiWindowAspectRatio = 1.0f;
@@ -107,6 +108,15 @@ void CGuiView::Init(const char *name, float posX, float posY, float posZ, float 
 
 	fullScreenSizeX = -1;
 	fullScreenSizeY = -1;
+
+	// Zero = "reserve nothing", which is what makes the fullscreen path
+	// identical for every view that never asks. These are read on the render
+	// thread each frame, so leaving them uninitialised would put stack garbage
+	// straight into the window geometry.
+	fullScreenInsetLeft   = 0.0f;
+	fullScreenInsetRight  = 0.0f;
+	fullScreenInsetTop    = 0.0f;
+	fullScreenInsetBottom = 0.0f;
 	
 	// this is to determine if layout parameters were rendered this frame, if yes then we'll skip render
 	previousRenderedFrameWithLayoutParameters = 0;
@@ -392,7 +402,7 @@ void CGuiView::SetNewImGuiWindowPositionAbsolute(float newAbsPosX, float newAbsP
 
 void CGuiView::SetNewImGuiWindowSize(float newSizeX, float newSizeY)
 {
-	LOGD("CGuiView::SetNewImGuiWindowSize: %f %f", newSizeX, newSizeY);
+//	LOGD("CGuiView::SetNewImGuiWindowSize: %f %f", newSizeX, newSizeY);
 	this->thisFrameNewSizeX = newSizeX;
 	this->thisFrameNewSizeY = newSizeY;
 	this->imGuiForceThisFrameNewSize = true;
@@ -985,6 +995,29 @@ bool CGuiView::DoScrollWheel(float deltaX, float deltaY)
 	return false;
 }
 
+bool CGuiView::DoPinchBegin(float x, float y)
+{
+	return false;
+}
+
+bool CGuiView::DoPinchZoom(float x, float y, float scale)
+{
+	return false;
+}
+
+void CGuiView::DoPinchEnd(float x, float y)
+{
+}
+
+bool CGuiView::DoTapDragBegin(float x, float y)
+{
+	return false;
+}
+
+void CGuiView::DoTapDragEnd(float x, float y)
+{
+}
+
 bool CGuiView::DoMultiTapNoBackground(COneTouchData *touch, float x, float y)
 {
 	for (std::map<float, CGuiElement *, compareZdownwards>::iterator enumGuiElems = guiElementsDownwards.begin();
@@ -1479,6 +1512,17 @@ void CGuiView::SetFullScreenViewSize(float sx, float sy)
 	this->fullScreenSizeY = sy;
 }
 
+void CGuiView::SetFullScreenInsets(float left, float right, float top, float bottom)
+{
+	// Clamped at the setter as well as at the use site: a negative inset would
+	// GROW the fullscreen rect past the work area, which is not a reservation
+	// and is not what any caller means by one.
+	this->fullScreenInsetLeft   = left   > 0.0f ? left   : 0.0f;
+	this->fullScreenInsetRight  = right  > 0.0f ? right  : 0.0f;
+	this->fullScreenInsetTop    = top    > 0.0f ? top    : 0.0f;
+	this->fullScreenInsetBottom = bottom > 0.0f ? bottom : 0.0f;
+}
+
 void CGuiView::CalcAspectRatio(float aspectRatio, ImVec2 viewportSize, ImVec2 *adjustedPos, ImVec2 *adjustedSize)
 {
 	float vW = (float) viewportSize.x;
@@ -1541,6 +1585,8 @@ void CGuiView::PreRenderImGui()
 	ImGuiContext& g = *GImGui;
 		
 	bool isFullScreen = (guiMain->viewFullScreen == this);
+	// Latched for PostRenderImGui -- see the member's comment in CGuiView.h.
+	pushedFullScreenStyleVars = isFullScreen;
 	
 	if (isFullScreen)
 	{
@@ -1549,8 +1595,50 @@ void CGuiView::PreRenderImGui()
 		ImVec2 realFullScreenPos;
 		ImVec2 realFullScreenSize;
 		float aspectRatio = (float) imGuiWindowKeepAspectRatio ? imGuiWindowAspectRatio : this->fullScreenSizeX / (float) this->fullScreenSizeY;
-		CalcAspectRatio(aspectRatio, viewport->WorkSize, &realFullScreenPos, &realFullScreenSize);
-		
+
+		// The area a fullscreen view may use: the viewport work area minus
+		// whatever the app reserved along each edge (SetFullScreenInsets).
+		// All four default to 0, so a view that sets none of them lands on
+		// exactly the rect it did before these existed -- the subtraction is
+		// the identity and the position offset is zero.
+		//
+		// Order matters: the insets come off BEFORE CalcAspectRatio and go
+		// back onto the position AFTER it. Aspect has to be solved inside the
+		// reduced area; solving it on the full screen and then sliding the
+		// result would keep the full-screen DIMENSIONS and merely move them.
+		ImVec2 fullScreenArea = viewport->WorkSize;
+		fullScreenArea.x -= (fullScreenInsetLeft + fullScreenInsetRight);
+		fullScreenArea.y -= (fullScreenInsetTop  + fullScreenInsetBottom);
+		// CalcAspectRatio divides by the height, so an inset wider than the
+		// screen must not reach it: that is a zero or negative extent, and the
+		// NaN it produces propagates into the window geometry.
+		if (fullScreenArea.x < 1.0f) fullScreenArea.x = 1.0f;
+		if (fullScreenArea.y < 1.0f) fullScreenArea.y = 1.0f;
+
+		// An app that reserves insets wants the solved rect to TILE the reduced
+		// area -- a strip band at an edge, a split half -- not to be aspect-
+		// letterboxed INSIDE that area, which would shrink it and leave dead
+		// bands along the reserved edges (compare 2-up, 2026-11-10: a 16:9
+		// letterbox in a ~1:1 half dropped the candidate photo's pane from
+		// full-height to 563 px). No insets: the legacy letterbox-to-aspect
+		// solve, byte-identical for every host that never asks for one.
+		bool hasFullScreenInsets = (fullScreenInsetLeft + fullScreenInsetRight
+		                          + fullScreenInsetTop  + fullScreenInsetBottom) > 0.0f;
+		if (hasFullScreenInsets)
+		{
+			// Relative to the area: the += below turns this into the area's
+			// own origin, same convention CalcAspectRatio answers in.
+			realFullScreenPos.x = 0.0f;
+			realFullScreenPos.y = 0.0f;
+			realFullScreenSize = fullScreenArea;
+		}
+		else
+		{
+			CalcAspectRatio(aspectRatio, fullScreenArea, &realFullScreenPos, &realFullScreenSize);
+		}
+		realFullScreenPos.x += fullScreenInsetLeft;
+		realFullScreenPos.y += fullScreenInsetTop;
+
 		ImGui::SetNextWindowPos(realFullScreenPos);
 		ImGui::SetNextWindowSize(realFullScreenSize);
 		ImGui::SetNextWindowViewport(viewport->ID);
@@ -1631,12 +1719,16 @@ void CGuiView::PreRenderImGui()
 
 	if (imGuiNoScrollbar)
 	{
-		ImGui::Begin(this->GetImGuiBeginName(), &(this->visible), ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
+		ImGui::Begin(this->GetImGuiBeginName(), &(this->visible),
+					 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
+					 | imGuiExtraWindowFlags
 					 | (isFullScreen ? (ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoResize) : 0));
 	}
 	else
 	{
-		ImGui::Begin(this->GetImGuiBeginName(), &(this->visible), (isFullScreen ? (ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoResize) : 0));
+		ImGui::Begin(this->GetImGuiBeginName(), &(this->visible),
+					 imGuiExtraWindowFlags
+					 | (isFullScreen ? (ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoResize) : 0));
 	}
 
 	ImGuiWindow* window = ImGui::GetCurrentWindow();
@@ -1788,11 +1880,12 @@ void CGuiView::PostRenderImGui()
 		
 	ImGui::End();
 	
-	bool isFullScreen = (guiMain->viewFullScreen != NULL);
-
-	if (isFullScreen)
+	// EXACTLY WHAT PreRenderImGui PUSHED, which is not the same question as
+	// "is a view fullscreen" -- see the member's comment in CGuiView.h.
+	if (pushedFullScreenStyleVars)
 	{
 		ImGui::PopStyleVar(2);
+		pushedFullScreenStyleVars = false;
 	}
 }
 

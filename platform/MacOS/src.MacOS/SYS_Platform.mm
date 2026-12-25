@@ -2,6 +2,10 @@
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
 #include "DBG_Log.h"
+#include "CMTNativeMenuBarMacOS.h"
+#include "CMTNativeMenuBarImGui.h"
+#include "CGuiMain.h"
+#include "VID_Main.h"
 
 void SYS_PlatformInit()
 {
@@ -99,39 +103,25 @@ bool VID_IsMouseCursorVisible()
 
 void PLATFORM_UpdateMenus()
 {
-	// remove Close Window (Cmd+W), it will be handled by SDL2/ImGui
+	switch (MT_MenuBarKindFor(SYS_GetMenuBarMode(), gHeadlessMode))
+	{
+		case EMTMenuBarKind::None:
+			LOGD("PLATFORM_UpdateMenus: no menu bar");
+			return;
 
-	//	NSMenu *menu = [NSApp mainMenu];
-	
-	NSMenu  *mainMenu = [[NSApplication sharedApplication] mainMenu];
-	LOGD("PLATFORM_UpdateMenus: count=%d", [mainMenu numberOfItems]);
-	
-	NSMenu  *appMenu = [[mainMenu itemAtIndex:1] submenu];
+		case EMTMenuBarKind::ImGui:
+			// SDL's application menu (About/Hide/Quit) is left as SDL made it.
+			guiMain->SetNativeMenuBar(new CMTNativeMenuBarImGui());
+			LOGD("PLATFORM_UpdateMenus: ImGui menu bar");
+			return;
 
-//	[appMenu removeAllItems];
-//	for (int i = 0; i < [appMenu numberOfItems]; i++)
-//	{
-//		NSMenuItem *menuItem = [appMenu itemAtIndex:i];
-//		NSLog(@"%d menuItem=%@", i, [menuItem title]);
-//	}
-	
-	// remove Ctrl+W Close Window
-	[appMenu removeItemAtIndex:0];
+		case EMTMenuBarKind::Native:
+			break;
+	}
 
-	// remove Close All
-	[appMenu removeItemAtIndex:0];
+	// Create native menu bar backend (constructor strips SDL's auto-generated menus)
+	CMTNativeMenuBarMacOS *menuBar = new CMTNativeMenuBarMacOS();
+	guiMain->SetNativeMenuBar(menuBar);
 
-	// remove Minimize Cmd+M (as Cmd+M is switch memory)
-	[appMenu removeItemAtIndex:0];
-
-	// example adding menu
-//	NSMenuItem *item=[[NSMenuItem alloc]initWithTitle:@"Tutorial" action:@selector(actionTutorial:) keyEquivalent:@"T"];
-//
-//	[item setTarget:self];
-//	[item setTag:0];
-//
-//	[appMenu addItem:item];
-//	[appMenu removeItemAtIndex:2]; // which is the index of above added item
-	
 	LOGD("PLATFORM_UpdateMenus: DONE");
 }

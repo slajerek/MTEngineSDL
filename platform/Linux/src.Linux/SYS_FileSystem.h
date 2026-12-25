@@ -80,6 +80,13 @@ void SYS_CreateFolder(CSlrString *path);
 
 bool SYS_FileExists(const char *path);
 bool SYS_FileExists(CSlrString *path);
+
+// Move the file at `path` to the OS trash/recycle bin.
+// Returns true on success; on failure sets *outError (if non-null).
+// On success, if the platform reports where the file landed, *outTrashPath is set
+// to that location (used to support undo/restore); left untouched otherwise.
+// Never silently deletes permanently.
+bool SYS_FileDeleteToTrash(const char *path, std::string *outTrashPath, std::string *outError);
 bool SYS_FileDirExists(const char *path);
 bool SYS_FileDirExists(CSlrString *path);
 
@@ -87,6 +94,8 @@ uint8 *SYS_MapMemoryToFile(int memorySize, const char *filePath, void **fileDesc
 void SYS_UnMapMemoryFromFile(uint8 *memoryMap, int memorySize, void **fileDescriptor);
 
 void SYS_SetCurrentFolder(CSlrString *path);
+// Returns the extension without the dot, or an empty string when there is
+// none. The buffer is malloc()ed -- release it with free(), never delete[].
 char* SYS_GetFileExtension(const char* fileName);
 char* SYS_GetFileName(const char* filePath);
 
@@ -95,9 +104,27 @@ long SYS_GetFileModifiedTime(const char *filePath);
 
 char* SYS_GetPathToDocuments();
 
+// The per-user CACHES directory for this app (edits-while-browsing D1), UTF-8,
+// WITH a trailing separator:
+//   macOS    ~/Library/Caches/<bundle identifier>/  (MT_GetSettingsFolderName()
+//            when the process has no bundle identifier, e.g. a bare binary)
+//   Windows  %LOCALAPPDATA%\<MT_GetSettingsFolderName()>\Cache\
+//   Linux    ${XDG_CACHE_HOME:-$HOME/.cache}/<MT_GetSettingsFolderName()>/
+// The OS may purge it at any time: store only what can be rebuilt. This is a
+// PATH and nothing else -- it creates no directory. A caller creates what it
+// writes, which is also what lets a test ask for it without leaving a folder in
+// the user's real cache. "" when the platform cannot say.
+std::string SYS_GetCacheDir();
+
 std::string SYS_GetRelativePath(const char* pathToFolder, const char* pathToFile);
 std::string SYS_GetAbsolutePath(const char* pathToFolder, const char* relativePath);
 
 void SYS_OpenURLInBrowser(const char *url);
+
+// Reveals a file or a folder in the desktop file manager (Finder / Explorer /
+// whatever xdg-open resolves to), selecting it in its parent where the platform
+// supports that. Unlike SYS_OpenURLInBrowser this never *runs* the file, and it
+// does not go through a shell, so a path with spaces or quotes is safe.
+void SYS_ShowFileInFileManager(const char *filePath);
 
 #endif //__SYS_FILESYSTEM_H__

@@ -1,4 +1,11 @@
+// CAPABILITY GUARD (MT_ENABLE_HTTPLIB). The file stays in all three build lists and
+// compiles to nothing when the capability is off -- an Xcode PBXBuildFile
+// cannot be conditioned on a build setting, so the condition lives here.
+// MT_CAP_HTTP declared this removable and nothing enforced it: MT_ENABLE_HTTPLIB appeared in no source at all.
+#if MT_ENABLE_HTTPLIB
+
 #include "CFileDownloader.h"
+#include "MT_API.h"
 
 #include "SYS_FileSystem.h"
 
@@ -225,7 +232,9 @@ void CFileDownloader::WorkerThreadMain(std::string u, std::string dst, std::stri
 		cli.set_connection_timeout(connectionTimeoutSec, 0);
 
 		httplib::Headers headers;
-		headers.emplace("User-Agent", "LightHeroes");
+		// The HOST's identity, from the existing MT_API contract -- the engine
+		// used to send one commercial app's name for every host (Phase 6).
+		headers.emplace("User-Agent", MT_GetSettingsFolderName());
 		if (!authHeader.empty())
 			headers.emplace("Authorization", authHeader);
 		if (useRange && startFrom > 0)
@@ -452,3 +461,5 @@ void CFileDownloader::Shutdown()
 	downloading = false;
 	dlMutex->Unlock();
 }
+
+#endif // MT_ENABLE_HTTPLIB

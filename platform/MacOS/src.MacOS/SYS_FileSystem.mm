@@ -19,6 +19,7 @@
 #include "CSlrString.h"
 #include "CSlrDate.h"
 #include "MT_API.h"
+#include "MT_SettingsMigration.h"
 
 #include "VID_Main.h"
 #include "SYS_Funct.h"
@@ -114,12 +115,34 @@ void SYS_InitFileSystem()
 	
 	
 	/// get settings folder
-	paths = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES);		//NSApplicationSupportDirectory,
-	NSString *settingsDirectory = [paths firstObject];
-	directoryURL = [NSURL fileURLWithPath:[settingsDirectory stringByAppendingPathComponent:bundleId] isDirectory:YES];
+	//
+	// MT_SETTINGS_DIR redirects it wholesale. An automated run MUST use it:
+	// the app rewrites layouts.dat, imgui.ini and settings.dat on every
+	// shutdown, so a test run pointed at the real folder overwrites the
+	// user's workspace -- which is exactly what happened on 2026-09-08.
+	// tests/run_test.sh sets it; anything invoking the binary directly has to
+	// set it too.
+	const char *settingsDirOverride = getenv("MT_SETTINGS_DIR");
+	if (settingsDirOverride != NULL && settingsDirOverride[0] != 0)
+	{
+		directoryURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:settingsDirOverride] isDirectory:YES];
+		NSLog(@"Settings folder redirected by MT_SETTINGS_DIR to: %@", [directoryURL path]);
+		[[NSFileManager defaultManager] createDirectoryAtURL:directoryURL withIntermediateDirectories:YES
+			attributes:@{NSFilePosixPermissions: @0700} error:&error];
+	}
+	else
+	{
+		paths = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES);		//NSApplicationSupportDirectory,
+		NSString *settingsDirectory = [paths firstObject];
+		directoryURL = [NSURL fileURLWithPath:[settingsDirectory stringByAppendingPathComponent:bundleId] isDirectory:YES];
+		std::filesystem::path resolved = MT_ResolveSettingsDirectory(
+			std::filesystem::path([[directoryURL path] fileSystemRepresentation]));
+		directoryURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:resolved.string().c_str()] isDirectory:YES];
+	}
 	
 //	NSLog(@"Create settings folder at: %@", directoryURL);
-	[[NSFileManager defaultManager] createDirectoryAtURL:directoryURL withIntermediateDirectories:YES attributes:nil error:&error];
+	[[NSFileManager defaultManager] createDirectoryAtURL:directoryURL withIntermediateDirectories:YES
+		attributes:@{NSFilePosixPermissions: @0700} error:&error];
 	
 	gOSPathToSettings = [[NSString alloc] initWithFormat:@"%@/", [directoryURL path]];
 
@@ -133,11 +156,20 @@ void SYS_InitFileSystem()
 	gUTFPathToDocuments = FUN_ConvertNSStringToCSlrString(gOSPathToDocuments);
 	gStdPathToDocuments = std::string([gOSPathToDocuments UTF8String]);
 	
-	const char *pathResources = (const char *)[gOSPathToDocuments UTF8String];
-	gCPathToResources = strdup(path);
-	gPathToResources = gCPathToDocuments;
-	gUTFPathToResources = FUN_ConvertNSStringToCSlrString(gOSPathToDocuments);
-	gStdPathToResources = std::string([gOSPathToDocuments UTF8String]);
+	// Read-only resources live inside the app bundle (Contents/Resources), where
+	// the app's Copy Bundle Resources build phase stages them. This is distinct
+	// from the writable Documents/Settings folders above. Fall back to Documents
+	// when there is no bundle (e.g. a plain command-line tool with no .app).
+	NSString *bundleResources = [[NSBundle mainBundle] resourcePath];
+	if (bundleResources != nil)
+		gOSPathToResources = [[NSString alloc] initWithFormat:@"%@/", bundleResources];
+	else
+		gOSPathToResources = gOSPathToDocuments;
+	const char *pathResources = (const char *)[gOSPathToResources UTF8String];
+	gCPathToResources = strdup(pathResources);
+	gPathToResources = gCPathToResources;
+	gUTFPathToResources = FUN_ConvertNSStringToCSlrString(gOSPathToResources);
+	gStdPathToResources = std::string([gOSPathToResources UTF8String]);
 
 	const char *pathTemp = (const char *)[gOSPathToTemp UTF8String];
 	gCPathToTemp = strdup(pathTemp);
@@ -158,18 +190,44 @@ void SYS_InitFileSystem()
 #else
 	
 	/////////////////////////////////////
-	/// development version, use Documents folder
-	
-//	//gOSPathToDocuments = @"/Users/mars/develop/RockinChristmasTree/_RUNTIME_/Documents/";
-	gOSPathToDocuments = @"/Users/mars/develop/MTEngine/_RUNTIME_/Documents/";
-
-//
-////#if defined(IS_TRACKER)
-////#if !defined(FINAL_RELEASE)
-////	gOSPathToDocuments = @"/Users/mars/Documents/ft209/xms/";
-////#endif
-////#endif
-//
+	/// development version: everything under one writable folder.
+	///
+	/// UNREACHABLE TODAY -- SYS_Defs.h defines FINAL_RELEASE unconditionally,
+	/// so the branch above is what every build compiles. It is kept because
+	/// that define is a hand-flipped switch (its neighbours in SYS_Defs.h are
+	/// commented-out toggles of the same kind), and the moment somebody
+	/// comments it out this code runs.
+	///
+	/// Which is why it no longer hardcodes an absolute path. It used to name
+	/// one author's home directory in full -- in a public repository, pointing
+	/// at a directory that exists on exactly one machine in the world. Anyone
+	/// else flipping the switch got silent writes to a path that is not there.
+	///
+	/// MTENGINE_DEV_DOCUMENTS overrides, for whoever wants a fixed workspace
+	/// (export MTENGINE_DEV_DOCUMENTS=/Users/you/develop/MTEngine/_RUNTIME_/Documents).
+	/// Otherwise: ~/Documents/<settings folder name>/, per app, created if
+	/// absent -- the release branch's Documents lookup, narrowed by app so two
+	/// apps in dev mode do not share one folder.
+	NSError *devError = nil;
+	const char *devOverride = getenv("MTENGINE_DEV_DOCUMENTS");
+	if (devOverride != NULL && devOverride[0] != 0x00)
+	{
+		NSString *overridePath = [NSString stringWithUTF8String:devOverride];
+		if (![overridePath hasSuffix:@"/"])
+			overridePath = [overridePath stringByAppendingString:@"/"];
+		gOSPathToDocuments = overridePath;
+	}
+	else
+	{
+		NSArray *devPaths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+		NSString *devDocuments = [devPaths firstObject];
+		NSString *devFolderName = [NSString stringWithUTF8String:MT_GetSettingsFolderName()];
+		gOSPathToDocuments = [[NSString alloc] initWithFormat:@"%@/%@/", devDocuments, devFolderName];
+	}
+	[[NSFileManager defaultManager] createDirectoryAtPath:gOSPathToDocuments
+							  withIntermediateDirectories:YES
+											   attributes:nil
+													error:&devError];
 	NSLog(@"gOSPathToDocuments=%@", gOSPathToDocuments);
 	
 	const char *path = (const char *)[gOSPathToDocuments UTF8String];
@@ -199,6 +257,21 @@ void SYS_DeleteFile(CSlrString *filePath)
 //	[str release];
 	
 	LOGD("SYS_DeleteFile done");
+}
+
+bool SYS_FileDeleteToTrash(const char *path, std::string *outTrashPath, std::string *outError)
+{
+	NSURL *url = [NSURL fileURLWithPath:@(path)];
+	NSURL *resultingURL = nil;
+	NSError *error = nil;
+	BOOL ok = [[NSFileManager defaultManager] trashItemAtURL:url
+	                                        resultingItemURL:&resultingURL
+	                                                   error:&error];
+	if (ok && outTrashPath && resultingURL != nil && resultingURL.path != nil)
+		*outTrashPath = resultingURL.path.UTF8String;
+	if (!ok && outError)
+		*outError = error.localizedDescription.UTF8String;
+	return (bool)ok;
 }
 
 CFileItem::CFileItem(char *name, char *fullPath, char *modDate, bool isDir)
@@ -389,7 +462,9 @@ std::vector<CFileItem *> *SYS_GetFilesInFolder(char *folderPath, std::list<char 
 					{
 						char *extension = *itExtensions;
 						
-						if (!strcmp(extension, fileExtension))
+						// Case-insensitive: a caller asking for "ins" means
+						// Snare.ins, Snare.INS and Snare.Ins alike.
+						if (!strcasecmp(extension, fileExtension))
 						{
 							//LOGD("adding");
 							//LOGD(fname);
@@ -542,6 +617,37 @@ void SYS_DialogOpenFile(CSystemFileDialogCallback *callback, std::list<CSlrStrin
 			VID_SetMainWindowAlwaysOnTopTemporary(SYS_windowAlwaysOnTopBeforeFileDialog);
 			VID_SetVSyncScreenRefresh(true);
 
+			// Give the SDL window its key status back.
+			//
+			// The sheet is a separate NSWindow and it takes key status from ours
+			// while it is up. The activateIgnoringOtherApps at the end of this
+			// function runs when the sheet is PRESENTED, not when it is
+			// dismissed, so nothing hands key status back -- the app stays
+			// visibly frontmost and receives no key events at all until the user
+			// clicks it.
+			//
+			// That is invisible from inside ImGui, which goes on drawing the
+			// last focused window's title-bar highlight: that highlight is our
+			// own rendering, not a statement about OS focus. So the window looks
+			// focused, typing does nothing, and one click fixes it -- which is
+			// exactly how this was reported in RetroDebugger's GoatTracker
+			// pattern editor after loading a song.
+			//
+			// Order matters. Doing this inline does NOT work: the completion
+			// handler runs while the sheet is still being ordered out, so its
+			// dismissal takes key status away again immediately afterwards.
+			// Dismiss the panel explicitly, then re-activate on the NEXT main
+			// queue turn, when the sheet is really gone. SDL_RaiseWindow (via
+			// VID_RaiseMainWindow) is what makes SDL itself treat the window as
+			// having input focus again; the AppKit calls alone leave SDL's own
+			// notion of keyboard focus behind.
+			[panel orderOut:nil];
+			dispatch_async(dispatch_get_main_queue(), ^{
+				[mainWindow makeKeyAndOrderFront:nil];
+				[NSApp activateIgnoringOtherApps:YES];
+				VID_RaiseMainWindow();
+			});
+
 			if (result == NSModalResponseOK)
 			{
 				std::vector<CSlrString *> selectedPaths;
@@ -663,6 +769,38 @@ void SYS_DialogSaveFile(CSystemFileDialogCallback *callback, std::list<CSlrStrin
 			 LOGD("SYS_DialogSaveFile: dialog result=%d", result);
 			 
 			 VID_SetMainWindowAlwaysOnTopTemporary(SYS_windowAlwaysOnTopBeforeFileDialog);
+
+			// Give the SDL window its key status back.
+			//
+			// The sheet is a separate NSWindow and it takes key status from ours
+			// while it is up. The activateIgnoringOtherApps at the end of this
+			// function runs when the sheet is PRESENTED, not when it is
+			// dismissed, so nothing hands key status back -- the app stays
+			// visibly frontmost and receives no key events at all until the user
+			// clicks it.
+			//
+			// That is invisible from inside ImGui, which goes on drawing the
+			// last focused window's title-bar highlight: that highlight is our
+			// own rendering, not a statement about OS focus. So the window looks
+			// focused, typing does nothing, and one click fixes it -- which is
+			// exactly how this was reported in RetroDebugger's GoatTracker
+			// pattern editor after loading a song.
+			//
+			// Order matters. Doing this inline does NOT work: the completion
+			// handler runs while the sheet is still being ordered out, so its
+			// dismissal takes key status away again immediately afterwards.
+			// Dismiss the panel explicitly, then re-activate on the NEXT main
+			// queue turn, when the sheet is really gone. SDL_RaiseWindow (via
+			// VID_RaiseMainWindow) is what makes SDL itself treat the window as
+			// having input focus again; the AppKit calls alone leave SDL's own
+			// notion of keyboard focus behind.
+			[panel orderOut:nil];
+			dispatch_async(dispatch_get_main_queue(), ^{
+				[mainWindow makeKeyAndOrderFront:nil];
+				[NSApp activateIgnoringOtherApps:YES];
+				VID_RaiseMainWindow();
+			});
+
 			 VID_SetVSyncScreenRefresh(true);
 
 			 if (result == NSModalResponseOK)
@@ -937,7 +1075,7 @@ char *SYS_GetFileExtension(const char *fileName)
 		if (fileName[i] == SYS_FILE_SYSTEM_PATH_SEPARATOR)
 		{
 			// no extension separator
-			char *buf = new char[1];
+			char *buf = (char*)malloc(1);
 			buf[0] = 0x00;
 			return buf;
 		}
@@ -950,12 +1088,12 @@ char *SYS_GetFileExtension(const char *fileName)
 	
 	if (index == -1)
 	{
-		char *empty = new char[1];
+		char *empty = (char*)malloc(1);
 		empty[0] = 0x00;
 		return empty;
 	}
 	
-	char *buf = new char[strlen(fileName)-index+1];
+	char *buf = (char*)malloc(strlen(fileName)-index+1);
 	int z = 0;
 	for (int i = index; i < strlen(fileName); i++)
 	{
@@ -994,6 +1132,26 @@ std::string SYS_GetAbsolutePath(const char* pathToFolder, const char* relativePa
 char *SYS_GetPathToDocuments()
 {
 	return gCPathToDocuments;
+}
+
+std::string SYS_GetCacheDir()
+{
+	@autoreleasepool
+	{
+		NSArray *paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+		NSString *caches = [paths firstObject];
+		if (caches == nil || [caches length] == 0)
+			return std::string();
+		// The BUNDLE identifier, as Apple's caches convention asks -- and what a
+		// sandboxed build's container is keyed on. A bare binary has none, so
+		// the settings folder name stands in (it is what this file already
+		// names the temp and settings folders after, :91-95).
+		NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+		if (bundleId == nil || [bundleId length] == 0)
+			bundleId = [NSString stringWithUTF8String:MT_GetSettingsFolderName()];
+		NSString *dir = [caches stringByAppendingPathComponent:bundleId];
+		return std::string([dir UTF8String]) + "/";
+	}
 }
 
 
@@ -1222,5 +1380,27 @@ void SYS_OpenURLInBrowser(const char *url)
 	if (result == -1)
 	{
 		LOGError("SYS_OpenURLInBrowser: failed to open url %s", url);
+	}
+}
+
+void SYS_ShowFileInFileManager(const char *filePath)
+{
+	if (filePath == NULL || filePath[0] == 0)
+		return;
+
+	// NSWorkspace rather than `open -R`: no shell, so a path containing a
+	// space or a quote needs no escaping and cannot be split into arguments.
+	NSString *path = [NSString stringWithUTF8String:filePath];
+	if (path == nil)
+	{
+		LOGError("SYS_ShowFileInFileManager: path is not valid UTF-8");
+		return;
+	}
+
+	// selectFile: with an empty root selects the item inside its parent
+	// window, which is what "Show in Finder" means for both files and folders.
+	if ([[NSWorkspace sharedWorkspace] selectFile:path inFileViewerRootedAtPath:@""] == NO)
+	{
+		LOGError("SYS_ShowFileInFileManager: failed to reveal %s", filePath);
 	}
 }

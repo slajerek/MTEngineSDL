@@ -119,7 +119,10 @@ CGuiViewMovingPaneImage::~CGuiViewMovingPaneImage()
 
 void CGuiViewMovingPaneImage::SetImageData(CImageData *imageIn)
 {
-	SetImageData(imageData, true);
+	// imageIn, not the MEMBER imageData. This passed the member for years, so
+	// the one-argument overload re-set whatever the pane already held and
+	// silently dropped the caller's image -- a no-op that looked like a set.
+	SetImageData(imageIn, true);
 }
 
 void CGuiViewMovingPaneImage::SetImageData(CImageData *imageIn, bool clearZoom)
@@ -142,17 +145,25 @@ void CGuiViewMovingPaneImage::SetImageData(CImageData *imageIn, bool clearZoom)
 		return;
 	}
 
-	this->paneWidth = imageIn->width;
-	this->paneHeight = imageIn->height;
+	// The copy is over the PIXELS (copyW x copyH); the pane is in picture
+	// pixels. They differ only for a DCT-scaled decode (imageIn->sourceWidth
+	// > 0, JPEG decimation D-4), whose source size the internal image then
+	// carries, so SetRotationQuarters measures in it too. For every other
+	// image the pane is the pixel size, exactly as before.
+	const int copyW = imageIn->width;
+	const int copyH = imageIn->height;
+	const bool decimated = (imageIn->sourceWidth > 0 && imageIn->sourceHeight > 0);
+	this->paneWidth = decimated ? imageIn->sourceWidth : copyW;
+	this->paneHeight = decimated ? imageIn->sourceHeight : copyH;
 	
-	rasterWidth = NextPow2(paneWidth);
-	rasterHeight = NextPow2(paneHeight);
+	rasterWidth = NextPow2(copyW);
+	rasterHeight = NextPow2(copyH);
 	imageData = new CImageData(rasterWidth, rasterHeight, IMG_TYPE_RGBA);
 	imageData->AllocImage(false, true);
 	
-	for (int x = 0; x < paneWidth; x++)
+	for (int x = 0; x < copyW; x++)
 	{
-		for (int y = 0; y < paneHeight; y++)
+		for (int y = 0; y < copyH; y++)
 		{
 			u8 r,g,b,a;
 			imageIn->GetPixel(x, y, &r, &g, &b, &a);
@@ -163,13 +174,18 @@ void CGuiViewMovingPaneImage::SetImageData(CImageData *imageIn, bool clearZoom)
 	shouldDeallocImage = true;
 	image = new CSlrImage(true, false);
 	image->LoadImageForRebinding(imageData, RESOURCE_PRIORITY_STATIC);
+	if (decimated)
+	{
+		image->sourceWidth = (float)imageIn->sourceWidth;
+		image->sourceHeight = (float)imageIn->sourceHeight;
+	}
 	
 	VID_PostImageBinding(image, NULL, BINDING_MODE_DONT_FREE_IMAGEDATA);
 
 	renderTextureStartX = 0.0f;
-	renderTextureEndX = ((float)paneWidth / (float)rasterWidth);
+	renderTextureEndX = ((float)copyW / (float)rasterWidth);
 	renderTextureStartY = 0.0f;
-	renderTextureEndY = ((float)paneHeight / (float)rasterHeight);
+	renderTextureEndY = ((float)copyH / (float)rasterHeight);
 
 	if (clearZoom)
 	{
@@ -200,16 +216,42 @@ void CGuiViewMovingPaneImage::SetImage(CSlrImage *setImage, bool clearZoom)
 	
 	if (image)
 	{
-		paneWidth = image->width;
-		paneHeight = image->height;
+		// Pane space is measured in PICTURE pixels: SourceWidth/Height, which
+		// is width/height for every image that was not decimated (so every
+		// host that never decodes scaled sees exactly today's pane), and the
+		// file's own size for a DCT-scaled decode -- whose texture is smaller,
+		// but whose UVs below are texture-space and still cover it whole.
+		paneWidth = (int)image->SourceWidth();
+		paneHeight = (int)image->SourceHeight();
+		// Pane space is display-oriented: an odd quarter turn swaps the
+		// dimensions the host fits/zooms against (see SetRotationQuarters).
+		if (rotationQuarters & 1)
+		{
+			paneWidth  = (int)image->SourceHeight();
+			paneHeight = (int)image->SourceWidth();
+		}
 		rasterWidth = image->rasterWidth;
 		rasterHeight = image->rasterHeight;
-	}
 
-	renderTextureStartX = 0.0f;
-	renderTextureEndX = ((float)paneWidth / (float)rasterWidth);
-	renderTextureStartY = 0.0f;
-	renderTextureEndY = ((float)paneHeight / (float)rasterHeight);
+		// Use the image's own UV layout rather than recomputing it from
+		// paneWidth/rasterWidth. The POT ratio is only correct for images
+		// uploaded POT-padded (CSlrImage::LoadImage). Images uploaded at
+		// original pixel dimensions (CSlrImage::LoadImageForRebinding) cover
+		// the full [0,1] range, and recomputing the ratio here would sample
+		// only the top-left paneWidth/rasterWidth of the texture, cropping and
+		// stretching the image. defaultTex* is set correctly by both paths.
+		renderTextureStartX = image->defaultTexStartX;
+		renderTextureEndX   = image->defaultTexEndX;
+		renderTextureStartY = image->defaultTexStartY;
+		renderTextureEndY   = image->defaultTexEndY;
+	}
+	else
+	{
+		renderTextureStartX = 0.0f;
+		renderTextureEndX   = 1.0f;
+		renderTextureStartY = 0.0f;
+		renderTextureEndY   = 1.0f;
+	}
 
 	if (clearZoom)
 	{
@@ -221,8 +263,44 @@ void CGuiViewMovingPaneImage::SetImage(CSlrImage *setImage, bool clearZoom)
 	guiMain->UnlockMutex();
 }
 
+void CGuiViewMovingPaneImage::SetRotationQuarters(int quarterTurns)
+{
+	rotationQuarters = ((quarterTurns % 4) + 4) % 4;
+	if (image)
+	{
+		// Recomputed from the image rather than swapped in place, so repeated
+		// calls with the same value are idempotent. In picture pixels, as
+		// SetImage (SourceWidth == width for an image that was not decimated).
+		if (rotationQuarters & 1)
+		{
+			paneWidth  = (int)image->SourceHeight();
+			paneHeight = (int)image->SourceWidth();
+		}
+		else
+		{
+			paneWidth  = (int)image->SourceWidth();
+			paneHeight = (int)image->SourceHeight();
+		}
+	}
+}
+
 void CGuiViewMovingPaneImage::RefreshRenderTextureParameters()
 {
+	// An image handed in by SetImage (not owned) carries its own UV layout,
+	// exactly as SetImage reads it: pane/raster is texture space only when
+	// the pane IS the pixel buffer (InitImage / CreateEmptyImageData /
+	// SetImageData, which own their image). For a SetImage'd image the pane
+	// may be in picture pixels (a DCT-scaled decode, JPEG decimation D-4) or
+	// the texture may be uploaded unpadded (LoadImageForRebinding), and
+	// pane/raster would stretch or crop it.
+	if (image != NULL && !shouldDeallocImage)
+	{
+		renderTextureStartX = image->defaultTexStartX;
+		renderTextureEndX   = image->defaultTexEndX;
+		renderTextureStartY = image->defaultTexStartY;
+		renderTextureEndY   = image->defaultTexEndY;
+		return;
+	}
 	renderTextureStartX = 0.0f;
 	renderTextureEndX = ((float)paneWidth / (float)rasterWidth);
 	renderTextureStartY = 0.0f;
@@ -285,11 +363,12 @@ void CGuiViewMovingPaneImage::RenderImGui()
 				shader->UseShaderProgram();
 			}
 			
-			Blit(image, renderMapPosX, renderMapPosY, -1, renderMapSizeX, renderMapSizeY,
-				 renderTextureStartX,
-				 renderTextureStartY,
-				 renderTextureEndX,
-				 renderTextureEndY);
+			BlitQuarterTurns(image, renderMapPosX, renderMapPosY, -1, renderMapSizeX, renderMapSizeY,
+							 renderTextureStartX,
+							 renderTextureStartY,
+							 renderTextureEndX,
+							 renderTextureEndY,
+							 rotationQuarters);
 			
 			if (shader)
 			{

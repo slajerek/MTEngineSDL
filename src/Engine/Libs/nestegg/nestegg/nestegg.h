@@ -286,6 +286,28 @@ int nestegg_track_type(nestegg * context, unsigned int track);
     @retval -1 Error. */
 int nestegg_track_codec_id(nestegg * context, unsigned int track);
 
+/** MTEngineSDL addition, not upstream. The track's Matroska CodecID string
+    (e.g. "A_AC3"), valid while the context lives.
+    @retval 0 Success.  @retval -1 Error. */
+int nestegg_track_codec_string(nestegg * context, unsigned int track, char ** codec_id);
+
+/** MTEngineSDL addition, not upstream. The track's raw CodecPrivate bytes,
+    whatever the codec, valid while the context lives.
+    @retval 0 Success (length may be 0 when absent).  @retval -1 Error. */
+int nestegg_track_codec_private(nestegg * context, unsigned int track,
+                                unsigned char ** data, size_t * length);
+
+/** MTEngineSDL addition, not upstream. The track's ContentCompression, when
+    its first ContentEncoding is one: @a algo is ContentCompAlgo (0 zlib,
+    1 bzlib, 2 lzo1x, 3 header stripping) and @a settings its
+    ContentCompSettings -- for header stripping, the bytes removed from the
+    front of every frame, which the caller must put back. Packets are
+    returned exactly as stored either way.
+    @retval 0 The track is compressed.  @retval 1 It is not.
+    @retval -1 Error. */
+int nestegg_track_content_compression(nestegg * context, unsigned int track, uint64_t * algo,
+                                      unsigned char ** settings, size_t * length);
+
 /** Query the number of codec initialization chunks for @a track.  Each
     chunk of data should be passed to the codec initialization functions in
     the order returned.
