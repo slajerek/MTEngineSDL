@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.22 — stable
 
 - Fixed the main window creeping upward on Windows after every restart. Its
   outer Win32 frame position is now stored and restored directly, including
@@ -30,6 +30,8 @@
   enabled.
 - macOS app driver: a signed-archive action.
 - minizip uses zlib's `z_crc_t` for its CRC table pointer.
+- macOS: uSockets is built universal (arm64 + x86_64), like the other
+  dependencies, so an app can ship a universal binary with WebSockets on.
 
 ## Version numbers
 
